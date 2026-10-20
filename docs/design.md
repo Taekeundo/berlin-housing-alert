@@ -43,7 +43,29 @@ README의 Phase 1 MVP를 구현하기 위한 설계 결정을 기록합니다.
 
 ### subscribers
 
-`email`, 선택 지역(정규화된 `district` 기준), `confirmed_at`, 확인·해지용 토큰.
+개인정보는 이메일과 알림 조건, 처리에 필요한 시각만 저장합니다.
+
+| 컬럼 | 설명 |
+| --- | --- |
+| `email` | 소문자로 정규화, UNIQUE |
+| `districts`, `wbs_categories` | 쉼표 구분. 빈 값은 전체. `unknown` 은 지역 미확인·등급 미표기 |
+| `status` | `pending`(인증 대기) / `active`(구독 중). 해지하면 행을 삭제 |
+| `confirm_token_hash`, `confirm_expires_at` | 인증 토큰의 SHA-256 해시와 만료 시각. 원문은 저장하지 않음. 인증 시 삭제 |
+| `last_email_sent_at` | 같은 주소로 10분 안에 메일을 다시 보내지 않기 위한 기록 |
+| `unsubscribe_salt` | 해지 링크용 HMAC 재료. 해지 토큰 원문은 저장하지 않음 |
+
+구독 흐름 (`subscriptions.py`)
+
+- 신청: 같은 주소의 기존 상태와 상관없이 같은 응답(확인 메일 안내)을 보여 가입 여부가 드러나지 않게 합니다.
+  - 새 주소: `pending` 저장, 인증 메일 발송 (메일 발송 실패 시 저장도 취소)
+  - 인증 대기 주소: 조건 갱신, 재발송 간격(10분)이 지났으면 새 토큰 발송 (이전 링크 무효)
+  - 구독 중 주소: 조건은 바꾸지 않고 "이미 구독 중" 안내와 해지 링크만 발송 (조건 변경은 해지 후 재신청)
+- 인증: 링크(GET)는 확인 화면만 보여주고, 버튼(POST)을 눌러야 확정합니다. 메일 보안 스캐너가 링크를 미리 열어도 인증되지 않습니다.
+  만료(`CONFIRM_TOKEN_TTL_HOURS`, 기본 24시간)·사용된 토큰은 거부합니다.
+- 해지: `HMAC(SECRET_KEY, 구독자 ID + salt)` 로 만든 링크. 확인 화면 후 POST 로 행을 삭제합니다.
+  `SECRET_KEY` 를 바꾸면 기존 해지 링크는 무효가 됩니다.
+- 정리: `python -m jobs.cleanup` 이 마지막 인증 메일 후 `UNCONFIRMED_RETENTION_DAYS`(기본 7일)가 지난 미인증 신청을 삭제합니다.
+- 응답 헤더: 모든 페이지 `Referrer-Policy: no-referrer`, 인증·해지 페이지 `Cache-Control: no-store`.
 
 ### notifications
 

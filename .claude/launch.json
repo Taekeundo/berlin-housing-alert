@@ -3,8 +3,16 @@
   "configurations": [
     {
       "name": "web",
-      "runtimeExecutable": ".venv/bin/flask",
-      "runtimeArgs": ["--app", "web.app", "run", "--port", "5050"],
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "BASE_URL=http://localhost:5050",
+        ".venv/bin/flask",
+        "--app",
+        "web.app",
+        "run",
+        "--port",
+        "5050"
+      ],
       "port": 5050
     }
   ]

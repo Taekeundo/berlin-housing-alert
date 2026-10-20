@@ -43,6 +43,22 @@ CREATE TABLE IF NOT EXISTS listings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_listings_active ON listings (is_active, is_wbs, district);
+
+-- 개인정보 최소화: 이메일과 알림 조건, 처리에 필요한 시각만 저장한다.
+-- 해지하면 행을 삭제한다. 토큰 원문은 저장하지 않는다.
+CREATE TABLE IF NOT EXISTS subscribers (
+    id                 INTEGER PRIMARY KEY,
+    email              TEXT NOT NULL UNIQUE,
+    districts          TEXT NOT NULL DEFAULT '',
+    wbs_categories     TEXT NOT NULL DEFAULT '',
+    status             TEXT NOT NULL CHECK (status IN ('pending', 'active')),
+    created_at         TEXT NOT NULL,
+    confirmed_at       TEXT,
+    confirm_token_hash TEXT UNIQUE,
+    confirm_expires_at TEXT,
+    last_email_sent_at TEXT,
+    unsubscribe_salt   TEXT NOT NULL
+);
 """
 
 
@@ -233,3 +249,69 @@ def get_listing_by_external_id(conn, source, external_id):
 
 def get_run(conn, run_id):
     return conn.execute("SELECT * FROM collection_runs WHERE id = ?", (run_id,)).fetchone()
+
+
+# --- subscribers -------------------------------------------------------------
+
+
+def get_subscriber(conn, subscriber_id):
+    return conn.execute("SELECT * FROM subscribers WHERE id = ?", (subscriber_id,)).fetchone()
+
+
+def get_subscriber_by_email(conn, email):
+    return conn.execute("SELECT * FROM subscribers WHERE email = ?", (email,)).fetchone()
+
+
+def get_subscriber_by_confirm_hash(conn, token_hash):
+    return conn.execute(
+        "SELECT * FROM subscribers WHERE confirm_token_hash = ?", (token_hash,)
+    ).fetchone()
+
+
+def insert_pending_subscriber(conn, email, districts, wbs_categories, unsubscribe_salt, now):
+    cursor = conn.execute(
+        "INSERT INTO subscribers (email, districts, wbs_categories, status, created_at, unsubscribe_salt) "
+        "VALUES (?, ?, ?, 'pending', ?, ?)",
+        (email, districts, wbs_categories, now, unsubscribe_salt),
+    )
+    return cursor.lastrowid
+
+
+def update_pending_preferences(conn, subscriber_id, districts, wbs_categories):
+    conn.execute(
+        "UPDATE subscribers SET districts = ?, wbs_categories = ? WHERE id = ? AND status = 'pending'",
+        (districts, wbs_categories, subscriber_id),
+    )
+
+
+def set_confirm_token(conn, subscriber_id, token_hash, expires_at, now):
+    conn.execute(
+        "UPDATE subscribers SET confirm_token_hash = ?, confirm_expires_at = ?, last_email_sent_at = ? "
+        "WHERE id = ?",
+        (token_hash, expires_at, now, subscriber_id),
+    )
+
+
+def mark_email_sent(conn, subscriber_id, now):
+    conn.execute("UPDATE subscribers SET last_email_sent_at = ? WHERE id = ?", (now, subscriber_id))
+
+
+def activate_subscriber(conn, subscriber_id, now):
+    """인증 토큰을 지우며 활성화한다. 토큰이 지워지므로 같은 링크는 재사용할 수 없다."""
+    return conn.execute(
+        "UPDATE subscribers SET status = 'active', confirmed_at = ?, confirm_token_hash = NULL, "
+        "confirm_expires_at = NULL WHERE id = ? AND status = 'pending'",
+        (now, subscriber_id),
+    ).rowcount
+
+
+def delete_subscriber(conn, subscriber_id):
+    return conn.execute("DELETE FROM subscribers WHERE id = ?", (subscriber_id,)).rowcount
+
+
+def delete_unconfirmed_before(conn, cutoff):
+    return conn.execute(
+        "DELETE FROM subscribers WHERE status = 'pending' "
+        "AND COALESCE(last_email_sent_at, created_at) < ?",
+        (cutoff,),
+    ).rowcount

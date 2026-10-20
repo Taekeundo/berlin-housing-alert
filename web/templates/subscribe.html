@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}알림 신청 · Berlin Housing Alert{% endblock %}
+{% block content %}
+<h1>새 WBS 매물 알림 신청</h1>
+<p class="meta">조건에 맞는 새 매물이 확인되면 이메일로 알려 드립니다.</p>
+
+<form class="panel" method="post" action="{{ url_for('subscribe_submit') }}" novalidate>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+  <label class="field">
+    <span>이메일 주소</span>
+    <input type="email" name="email" value="{{ email }}" required autocomplete="email" inputmode="email" maxlength="254">
+  </label>
+
+  <fieldset>
+    <legend>지역 (Bezirk)</legend>
+    <div class="chips">
+      {% for bezirk in bezirke %}
+      <label class="chip">
+        <input type="checkbox" name="district" value="{{ bezirk }}" {% if bezirk in selected_districts %}checked{% endif %}>
+        <span>{{ bezirk }}</span>
+      </label>
+      {% endfor %}
+      <label class="chip">
+        <input type="checkbox" name="district" value="{{ unknown }}" {% if unknown in selected_districts %}checked{% endif %}>
+        <span>지역 미확인</span>
+      </label>
+    </div>
+    <p class="hint">선택하지 않으면 모든 지역의 매물을 알려 드립니다.</p>
+  </fieldset>
+
+  <fieldset>
+    <legend>WBS 등급</legend>
+    <div class="chips">
+      {% for category in wbs_options %}
+      <label class="chip">
+        <input type="checkbox" name="wbs" value="{{ category }}" {% if category in selected_categories %}checked{% endif %}>
+        <span>WBS {{ category }}</span>
+      </label>
+      {% endfor %}
+      <label class="chip">
+        <input type="checkbox" name="wbs" value="{{ unknown }}" {% if unknown in selected_categories %}checked{% endif %}>
+        <span>등급 미표기</span>
+      </label>
+    </div>
+    <p class="hint">선택하지 않으면 등급 미표기 매물을 포함한 모든 WBS 매물을 알려 드립니다. 등급을 선택한 경우, 원본에 등급이 없는 매물은 "등급 미표기"도 선택해야 포함됩니다.</p>
+  </fieldset>
+
+  <div class="actions">
+    <button type="submit">확인 메일 받기</button>
+  </div>
+
+  <p class="hint privacy">
+    이메일 주소와 선택한 조건만 저장합니다. 메일의 링크로 확인하기 전에는 알림이 발송되지 않으며,
+    확인하지 않은 신청은 일정 기간 후 삭제됩니다. 구독을 해지하면 저장된 정보를 바로 삭제합니다.
+  </p>
+</form>
+{% endblock %}

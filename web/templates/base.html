@@ -9,6 +9,10 @@
 <body>
   <header class="site-header">
     <a class="brand" href="{{ url_for('listings') }}">Berlin Housing Alert</a>
+    <nav>
+      <a href="{{ url_for('listings') }}">매물</a>
+      <a href="{{ url_for('subscribe') }}">알림 신청</a>
+    </nav>
   </header>
   <main class="container">
     {% block content %}{% endblock %}

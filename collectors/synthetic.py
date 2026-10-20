@@ -6,10 +6,22 @@
 
 import json
 from pathlib import Path
+from urllib.parse import urlparse
 
 from collectors.base import CollectionError, CollectionResult, Listing
 
 DEFAULT_PATH = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "synthetic_listings.json"
+
+# RFC 2606 예시용 도메인. 실제 매물 페이지가 아니다.
+_EXAMPLE_DOMAINS = ("example.org", "example.com", "example.net")
+
+
+def is_test_listing(source, url):
+    """합성 데이터이거나 예시용 도메인을 가리키는 테스트 매물인지 판단한다."""
+    host = (urlparse(url or "").hostname or "").lower()
+    return source == SyntheticCollector.name or any(
+        host == domain or host.endswith("." + domain) for domain in _EXAMPLE_DOMAINS
+    )
 
 
 class SyntheticCollector:

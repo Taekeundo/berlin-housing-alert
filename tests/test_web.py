@@ -12,8 +12,9 @@ from web.app import create_app
 
 
 def ids_in(response):
-    """응답에 표시된 합성 매물 ID(원본 링크 기준)를 반환한다."""
-    return set(re.findall(r'href="https://example\.org/listings/(syn-\d+)"', response.get_data(as_text=True)))
+    """응답에 표시된 합성 매물 ID를 반환한다."""
+    html = response.get_data(as_text=True)
+    return {i.lower() for i in re.findall(r'data-listing="(SYN-\d+)"', html)}
 
 
 @pytest.fixture
@@ -82,7 +83,6 @@ def test_listing_details_are_rendered(client):
     assert "WBS 160" in html and "WBS 180" in html and "WBS 220" in html
     assert "1.050 €" in html
     assert "70,5 m²" in html
-    assert 'rel="noopener noreferrer"' in html
 
 
 def test_unknown_category_is_labelled(client):
@@ -106,6 +106,47 @@ def test_closed_listings_are_hidden(db_path, client):
     conn.close()
 
     assert "syn-1001" not in ids_in(client.get("/"))
+
+
+def test_synthetic_listings_are_marked_and_have_no_source_link(client):
+    html = client.get("/").get_data(as_text=True)
+
+    assert "개발용 합성 매물" in html
+    assert "테스트 매물" in html
+    assert "원본 없음 (테스트)" in html
+    assert "example.org" not in html
+
+
+def seed_one(tmp_path, url, source="x"):
+    path = tmp_path / "one.db"
+    conn = storage.connect(path)
+    storage.init_db(conn)
+
+    class Collector:
+        name = source
+
+        def collect(self):
+            listing = Listing(source=source, external_id="1", url=url, title="WBS 140 - Test", is_wbs=True)
+            return CollectionResult(listings=[listing], complete=True)
+
+    run_collection(conn, Collector(), close_after_missed_runs=2)
+    conn.close()
+    return create_app(replace(load_config({}), database_path=path)).test_client()
+
+
+def test_real_source_listing_has_source_link_and_no_notice(tmp_path):
+    html = seed_one(tmp_path, "https://landlord.test/angebote/1").get("/").get_data(as_text=True)
+
+    assert 'href="https://landlord.test/angebote/1"' in html
+    assert 'rel="noopener noreferrer"' in html
+    assert "개발용 합성 매물" not in html
+
+
+def test_example_domain_from_any_source_is_treated_as_test(tmp_path):
+    html = seed_one(tmp_path, "https://www.example.com/1").get("/").get_data(as_text=True)
+
+    assert "원본 없음 (테스트)" in html
+    assert 'href="https://www.example.com/1"' not in html
 
 
 def test_listing_text_is_escaped(tmp_path):

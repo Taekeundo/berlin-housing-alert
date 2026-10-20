@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parent
 
 MAIL_MODES = ("console", "smtp")
+DEFAULT_SECRET_KEY = "dev-secret-key"
 
 
 class ConfigError(ValueError):
@@ -32,6 +33,8 @@ class Config:
     smtp_use_tls: bool
     close_after_missed_runs: int
     mail_max_attempts: int
+    confirm_token_ttl_hours: int
+    unconfirmed_retention_days: int
 
 
 def _bool(value, name):
@@ -72,7 +75,7 @@ def load_config(environ=None):
 
     config = Config(
         database_path=database_path,
-        secret_key=get("SECRET_KEY", "dev-secret-key"),
+        secret_key=get("SECRET_KEY", DEFAULT_SECRET_KEY),
         base_url=get("BASE_URL", "http://localhost:5000").rstrip("/"),
         mail_mode=mail_mode,
         mail_from=get("MAIL_FROM", "alerts@example.com"),
@@ -85,6 +88,12 @@ def load_config(environ=None):
             get("CLOSE_AFTER_MISSED_RUNS", "2"), "CLOSE_AFTER_MISSED_RUNS"
         ),
         mail_max_attempts=_positive_int(get("MAIL_MAX_ATTEMPTS", "5"), "MAIL_MAX_ATTEMPTS"),
+        confirm_token_ttl_hours=_positive_int(
+            get("CONFIRM_TOKEN_TTL_HOURS", "24"), "CONFIRM_TOKEN_TTL_HOURS"
+        ),
+        unconfirmed_retention_days=_positive_int(
+            get("UNCONFIRMED_RETENTION_DAYS", "7"), "UNCONFIRMED_RETENTION_DAYS"
+        ),
     )
 
     if config.mail_mode == "smtp":
@@ -95,5 +104,8 @@ def load_config(environ=None):
         ]
         if missing:
             raise ConfigError(f"MAIL_MODE=smtp 에는 다음 값이 필요합니다: {', '.join(missing)}")
+        # 구독 해지 링크 서명에 쓰이므로 실제 발송 시에는 기본값을 허용하지 않는다
+        if config.secret_key in (DEFAULT_SECRET_KEY, "change-me"):
+            raise ConfigError("MAIL_MODE=smtp 에서는 SECRET_KEY 를 임의의 긴 값으로 설정해야 합니다")
 
     return config

@@ -10,6 +10,8 @@ def test_defaults_use_console_mail_mode():
     assert config.database_path == PROJECT_ROOT / "data" / "app.db"
     assert config.close_after_missed_runs == 2
     assert config.mail_max_attempts == 5
+    assert config.confirm_token_ttl_hours == 24
+    assert config.unconfirmed_retention_days == 7
 
 
 def test_smtp_mode_reads_settings():
@@ -20,6 +22,7 @@ def test_smtp_mode_reads_settings():
             "SMTP_PORT": "465",
             "SMTP_USE_TLS": "false",
             "MAIL_FROM": "alerts@example.com",
+            "SECRET_KEY": "a-long-random-test-secret",
         }
     )
 
@@ -48,3 +51,13 @@ def test_base_url_trailing_slash_is_removed():
     config = load_config({"BASE_URL": "https://example.com/"})
 
     assert config.base_url == "https://example.com"
+
+
+@pytest.mark.parametrize("secret", [None, "change-me", "dev-secret-key"])
+def test_smtp_mode_requires_real_secret_key(secret):
+    env = {"MAIL_MODE": "smtp", "SMTP_HOST": "smtp.example.com"}
+    if secret:
+        env["SECRET_KEY"] = secret
+
+    with pytest.raises(ConfigError, match="SECRET_KEY"):
+        load_config(env)
