@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ "임대 매물" if include_non_wbs else "WBS 매물" }}</h1>
+<p class="meta">
+  {{ listings|length }}건
+  {% if last_run %} · 마지막 수집 {{ last_run.finished_at|berlin_time }}{% endif %}
+</p>
+
+<details class="filters" {% if selected_districts or selected_categories or include_non_wbs %}open{% endif %}>
+  <summary>필터</summary>
+  <form method="get" action="{{ url_for('listings') }}">
+    <fieldset>
+      <legend>지역 (Bezirk)</legend>
+      <div class="chips">
+        {% for bezirk in bezirke %}
+        <label class="chip">
+          <input type="checkbox" name="district" value="{{ bezirk }}" {% if bezirk in selected_districts %}checked{% endif %}>
+          <span>{{ bezirk }}</span>
+        </label>
+        {% endfor %}
+        <label class="chip">
+          <input type="checkbox" name="district" value="{{ unknown }}" {% if unknown in selected_districts %}checked{% endif %}>
+          <span>지역 미확인</span>
+        </label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>WBS 등급</legend>
+      <div class="chips">
+        {% for category in wbs_options %}
+        <label class="chip">
+          <input type="checkbox" name="wbs" value="{{ category }}" {% if category in selected_categories %}checked{% endif %}>
+          <span>WBS {{ category }}</span>
+        </label>
+        {% endfor %}
+        <label class="chip">
+          <input type="checkbox" name="wbs" value="{{ unknown }}" {% if unknown in selected_categories %}checked{% endif %}>
+          <span>등급 미표기</span>
+        </label>
+      </div>
+      <p class="hint">선택하지 않으면 모든 등급을 보여줍니다. 등급이 표기되지 않은 매물은 "등급 미표기"로만 분류됩니다.</p>
+    </fieldset>
+
+    <label class="toggle">
+      <input type="checkbox" name="all" value="1" {% if include_non_wbs %}checked{% endif %}>
+      WBS가 필요 없는 일반 매물도 보기
+    </label>
+
+    <div class="actions">
+      <button type="submit">적용</button>
+      <a href="{{ url_for('listings') }}">초기화</a>
+    </div>
+  </form>
+</details>
+
+{% if listings %}
+<ul class="listings">
+  {% for listing in listings %}
+  <li class="card">
+    <div class="badges">
+      {% if listing.is_wbs %}
+        {% if listing.wbs_categories %}
+          {% for category in listing.wbs_categories.split(",") %}
+          <span class="badge wbs">WBS {{ category }}</span>
+          {% endfor %}
+        {% else %}
+          <span class="badge unknown" title="원본에 WBS 등급이 표기되지 않았습니다">WBS · 등급 미표기</span>
+        {% endif %}
+      {% else %}
+        <span class="badge plain">WBS 불필요</span>
+      {% endif %}
+    </div>
+    <h2>{{ listing.title }}</h2>
+    <p class="location">
+      {{ listing.district or "지역 미확인" }}
+      {% if listing.district_raw and listing.district_raw != listing.district %}<span class="raw">({{ listing.district_raw }})</span>{% endif %}
+      {% if listing.address %}· {{ listing.address }}{% endif %}
+    </p>
+    <dl class="facts">
+      <div><dt>월세(관리비 포함)</dt><dd>{{ listing.rent_warm|euro }}</dd></div>
+      <div><dt>면적</dt><dd>{{ listing.size_m2|decimal }}{% if listing.size_m2 %} m²{% endif %}</dd></div>
+      <div><dt>방</dt><dd>{{ listing.rooms|decimal }}</dd></div>
+    </dl>
+    <div class="card-footer">
+      <span class="seen">처음 확인 {{ listing.first_seen|berlin_time }}</span>
+      <a class="source-link" href="{{ listing.url }}" target="_blank" rel="noopener noreferrer">원본 보기 ↗</a>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="empty">조건에 맞는 매물이 없습니다.</p>
+{% endif %}
+{% endblock %}

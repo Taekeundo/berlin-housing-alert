@@ -35,6 +35,14 @@ class Listing:
 
 @dataclass(frozen=True)
 class CollectionResult:
+    """수집 결과.
+
+    complete 는 기본값이 False 다. 수집기는 모든 페이지(추가 로딩 포함)를 확인했다는
+    명확한 근거가 있을 때만 True 로 설정한다. 특히 매물 0건은 공급처가 "매물 없음"을
+    명시적으로 표시한 경우에만 True 로 보고해야 한다. 그렇지 않으면 기존 매물이 모두
+    누락으로 집계되어 잘못 마감될 수 있다.
+    """
+
     listings: list[Listing] = field(default_factory=list)
     complete: bool = False
 

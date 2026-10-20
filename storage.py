@@ -173,6 +173,54 @@ def apply_successful_run(conn, run_id, source, listings, now, close_after_missed
     return summary
 
 
+UNKNOWN = "unknown"
+
+
+def list_active_listings(conn, districts=(), wbs_categories=(), include_non_wbs=False):
+    """활성 매물을 최신순으로 조회한다.
+
+    - districts: Bezirk 이름 목록. UNKNOWN 은 지역을 정규화하지 못한 매물
+    - wbs_categories: 등급 목록. UNKNOWN 은 WBS 매물이지만 등급 표기가 없는 매물.
+      등급 표기가 없는 매물을 특정 등급으로 간주하지 않는다.
+    - include_non_wbs: False 면 WBS 매물만
+    빈 목록은 해당 조건으로 거르지 않는다는 뜻이다.
+    """
+    where = ["is_active = 1"]
+    params = []
+
+    if not include_non_wbs:
+        where.append("is_wbs = 1")
+
+    if districts:
+        named = [d for d in districts if d != UNKNOWN]
+        parts = []
+        if named:
+            parts.append(f"district IN ({', '.join('?' * len(named))})")
+            params.extend(named)
+        if UNKNOWN in districts:
+            parts.append("district IS NULL")
+        where.append(f"({' OR '.join(parts)})")
+
+    if wbs_categories:
+        parts = []
+        for category in wbs_categories:
+            if category == UNKNOWN:
+                parts.append("(is_wbs = 1 AND wbs_categories = '')")
+            else:
+                parts.append("(',' || wbs_categories || ',') LIKE ?")
+                params.append(f"%,{category},%")
+        where.append(f"({' OR '.join(parts)})")
+
+    sql = f"SELECT * FROM listings WHERE {' AND '.join(where)} ORDER BY first_seen DESC, id DESC"
+    return conn.execute(sql, params).fetchall()
+
+
+def last_successful_run(conn):
+    return conn.execute(
+        "SELECT * FROM collection_runs WHERE status = 'success' ORDER BY finished_at DESC, id DESC LIMIT 1"
+    ).fetchone()
+
+
 def get_listing(conn, listing_id):
     return conn.execute("SELECT * FROM listings WHERE id = ?", (listing_id,)).fetchone()
 
