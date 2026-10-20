@@ -7,8 +7,9 @@ README의 Phase 1 MVP를 구현하기 위한 설계 결정을 기록합니다.
 
 | 위치 | 역할 | 의존 |
 | --- | --- | --- |
-| `collectors/` | 사이트별 수집기. `fetch() -> list[Listing]` 만 구현 | 외부 사이트 |
+| `collectors/` | 공급처별 수집기. `name` 과 `collect() -> CollectionResult` 만 구현. `collectors/__init__.py` 에 등록 | 공급처 |
 | `storage.py` | SQLite 스키마와 저장·조회 함수 | sqlite3 |
+| `districts.py` | 원본 지역명 → 베를린 12개 Bezirk 정규화 | – |
 | `jobs/collect.py` | 수집기 실행 → 정상 수집 검증 → DB 반영 | collectors, storage |
 | `jobs/notify.py` | 신규 매물 × 구독 지역 매칭 → 발송 | storage, mailer |
 | `mailer.py` | `console`(기본) / `smtp` 발송 | config |
@@ -17,7 +18,7 @@ README의 Phase 1 MVP를 구현하기 위한 설계 결정을 기록합니다.
 웹은 수집기를 import하지 않습니다. 둘은 DB로만 연결됩니다.
 주기 실행은 cron에서 `python -m jobs.collect && python -m jobs.notify` 로 합니다.
 
-## 데이터 모델 (초안)
+## 데이터 모델
 
 ### listings
 
@@ -27,10 +28,12 @@ README의 Phase 1 MVP를 구현하기 위한 설계 결정을 기록합니다.
 | `title`, `address`, `url` | 원본 정보. 신청은 `url`(원본 사이트)에서 진행 |
 | `district_raw` | 원본 사이트에 표기된 지역명 그대로 |
 | `district` | 정규화된 베를린 Bezirk. 매핑 실패 시 NULL |
-| `rent`, `size_m2`, `rooms` | 숫자 값. 없으면 NULL |
+| `postal_code` | 우편번호 |
+| `rent_warm`, `rent_cold`, `size_m2`, `rooms` | 숫자 값. 없으면 NULL. `rooms` 는 2.5 같은 값 허용 |
 | `is_wbs` | WBS 필요 여부 (0/1) |
-| `wbs_categories` | WBS 등급 목록 (예: `100,140`). 형식은 2단계에서 실제 데이터를 보고 확정 |
-| `first_seen`, `last_seen` | 처음·마지막으로 정상 수집에서 확인된 시각 |
+| `wbs_categories` | 오름차순 쉼표 구분 등급 (예: `160,180,220`). 등급 표기가 없으면 빈 문자열 |
+| `first_seen`, `last_seen` | 처음·마지막으로 정상 수집에서 확인된 시각 (UTC ISO 8601) |
+| `first_seen_run_id` | 처음 확인된 수집 실행. 알림 대상(신규 매물) 판별에 사용 |
 | `missed_runs` | 연속된 정상 수집에서 누락된 횟수 |
 | `is_active`, `closed_at` | 마감 여부와 마감 처리 시각 |
 
@@ -49,11 +52,10 @@ README의 Phase 1 MVP를 구현하기 위한 설계 결정을 기록합니다.
 ## 결정 1. 수집 실패를 마감으로 판단하지 않는다
 
 - 수집 실행은 다음을 모두 만족할 때만 **정상 수집**으로 기록합니다.
-  - HTTP 응답이 성공이고 예외 없이 끝남
-  - 매물 목록 영역이 페이지에 존재함 (페이지 구조 변경 감지)
-  - 각 매물에 필수 필드(`external_id`, `url`, `title`)가 있음
-  - 결과가 0건이면 페이지에 "매물 없음" 표시가 명시적으로 있을 때만 정상으로 인정
-  - 구체적인 판별 기준은 2단계에서 실제 WBM 페이지를 보고 확정
+  - 수집기가 예외 없이 끝남 (`CollectionError` 든 다른 예외든 모두 실패)
+  - 수집기가 `complete=True` 로 전체 목록 확인을 보장함
+  - `collectors.base.validate_result` 검증을 통과함 (아래 "데이터 공급처 연결 요건")
+- 매물 하나라도 검증에 실패하면 수집 전체를 실패로 처리합니다. 그 매물만 버리면 누락으로 집계되어 잘못 마감될 수 있기 때문입니다.
 - 실패한 수집은 `collection_runs`에 `failed`로 남기고, `listings`는 **전혀 건드리지 않습니다**.
 - 정상 수집일 때만:
   - 보인 매물: `last_seen` 갱신, `missed_runs = 0`. 마감 상태였다면 다시 활성화
@@ -78,3 +80,55 @@ README의 Phase 1 MVP를 구현하기 위한 설계 결정을 기록합니다.
 - `MAIL_MODE=console`(기본값): 메일 내용을 표준 출력에 찍기만 하고 실제로 보내지 않습니다.
 - `MAIL_MODE=smtp`: 환경변수의 SMTP 설정으로 `smtplib`를 통해 보냅니다.
 - 설정 항목은 `.env.example`을 참고합니다.
+
+## 데이터 공급처 연결 요건
+
+새 공급처(사이트 수집기, 공식 피드, 제휴 API 등)는 `collectors/` 에 수집기 하나를 추가하고
+`COLLECTORS` 에 등록하면 됩니다. 수집기는 다음을 지켜야 합니다.
+
+### 필드
+
+| 필드 | 필수 | 조건 |
+| --- | --- | --- |
+| `external_id` | ✓ | 공급처 안에서 안정적인 고유 ID. 제목에서 만든 URL slug처럼 바뀔 수 있는 값은 쓰지 않음 |
+| `url` | ✓ | 원본 매물 페이지의 절대 주소 (`http(s)://`) |
+| `title` | ✓ | 원본 제목 |
+| `is_wbs` | ✓ | 공급처가 명시한 WBS 필요 여부. 추정하지 않음 |
+| `wbs_categories` | | `100/140/160/180/220` 중 해당 등급. 표기가 없으면 빈 값 (`collectors.wbs.extract_wbs_categories` 사용 가능) |
+| `district_raw` | | 공급처 표기 그대로. 정규화는 저장 시 `districts.py` 가 수행 |
+| `address`, `postal_code` | | 원본 표기 |
+| `rent_warm`, `rent_cold`, `size_m2`, `rooms` | | 0보다 큰 숫자로 변환된 값. 없으면 `None` |
+
+### 정상 수집 조건 (수집기 책임)
+
+- 페이지네이션·추가 로딩이 있으면 모든 페이지를 확인한 경우에만 `complete=True`
+- 결과 0건은 공급처가 "매물 없음"을 명시적으로 표시한 경우에만 `complete=True`
+- 응답 오류, 구조 변경(목록 영역 없음), 파싱 실패는 `CollectionError` 로 알림
+- 공급처의 이용 조건이 허용하는 방식과 주기로만 접근
+
+### 정상 수집 조건 (공통 검증, `validate_result`)
+
+- 필수 필드가 비어 있지 않음, `url` 이 절대 주소, `external_id` 중복 없음
+- `source` 가 수집기 이름과 같음
+- 숫자 필드는 0보다 큼, WBS 등급은 알려진 값만, 등급이 있으면 `is_wbs=True`
+
+## 데이터 이용 방식별 위험과 선택지
+
+최종 판단은 프로젝트 오너가 합니다. 아래는 2026-10-20 조사 기준입니다.
+
+- **확인된 사실:** WBM, degewo, GESOBAU, STADT UND LAND 의 법적 고지와 inberlinwohnen.de 이용 약관에
+  자동 조회, 외부 데이터베이스 구축, 상업적 이용을 제한하는 조항이 있습니다. robots.txt 는 WBM 매물 페이지를 막지 않습니다.
+  공개된 API, RSS, 데이터 피드는 확인하지 못했습니다. 여러 경쟁사가 이 회사들의 매물로 유료 모니터링 서비스를 운영 중입니다
+  (허가 여부는 공개 자료로 확인되지 않음).
+- **법적으로 불확실한 부분:** 사이트에 게시한 이용 조건이 방문자에게 계약상 효력이 있는지,
+  데이터베이스 제작자 권리(§87b UrhG) 침해에 해당하는지, 실제로 어떤 조치(경고장, 금지 청구, 차단)가 따를 수 있는지는
+  사실관계와 해석에 따라 달라지며, 독일 법률 전문가의 검토 없이 확정할 수 없습니다.
+
+| 방식 | 주요 위험 | 비용·난이도 | 비고 |
+| --- | --- | --- | --- |
+| 서면 허가 후 사이트 수집 | 허가 범위 제한, 협상 시간 | 낮음 | 회사별 개별 문의 |
+| BBU(inberlinwohnen.de) 피드·제휴 | 존재 여부·조건 미확인, 라이선스 비용 가능 | 중간 | 성사 시 7개사 일괄 |
+| 허가 없이 공개 페이지 수집 | 이용 조건 위반 주장, 법적 조치·차단 가능성 (법적 결론은 불확실) | 낮음 | 경쟁사들이 운영 중인 방식으로 보이나 근거 미확인 |
+| 법률 검토 후 결정 | 상담 비용 | – | 위 방식들의 위험 크기 판단에 필요 |
+
+현재 상태: 실제 사이트 수집기는 구현·실행하지 않았고, 합성 데이터 수집기(`synthetic`)만 있습니다.

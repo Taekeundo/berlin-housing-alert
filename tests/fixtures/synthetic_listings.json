@@ -1,0 +1,83 @@
+{
+  "_comment": "가상의 합성 매물. 주소와 URL은 실제 매물이 아니다.",
+  "complete": true,
+  "listings": [
+    {
+      "external_id": "SYN-1001",
+      "url": "https://example.org/listings/syn-1001",
+      "title": "WBS 160/180/220 - Helle 3 Zimmer mit Balkon (Neubau)",
+      "is_wbs": true,
+      "wbs_categories": ["160", "180", "220"],
+      "address": "Musterweg 1, 13591 Berlin",
+      "postal_code": "13591",
+      "district_raw": "Spandau",
+      "rent_warm": 1050.0,
+      "rent_cold": 790.0,
+      "size_m2": 70.5,
+      "rooms": 3
+    },
+    {
+      "external_id": "SYN-1002",
+      "url": "https://example.org/listings/syn-1002",
+      "title": "Nur mit WBS 100 - 1-Zimmer-Wohnung",
+      "is_wbs": true,
+      "wbs_categories": ["100"],
+      "address": "Beispielstraße 22, 12435 Berlin",
+      "postal_code": "12435",
+      "district_raw": "Treptow",
+      "rent_warm": 420.0,
+      "size_m2": 34.0,
+      "rooms": 1
+    },
+    {
+      "external_id": "SYN-1003",
+      "url": "https://example.org/listings/syn-1003",
+      "title": "WBS 140 erforderlich: 2 Zimmer nahe Park",
+      "is_wbs": true,
+      "wbs_categories": ["140"],
+      "address": "Probeallee 5, 13053 Berlin",
+      "postal_code": "13053",
+      "district_raw": "Neu-Hohenschönhausen",
+      "rent_warm": 610.0,
+      "size_m2": 55.2,
+      "rooms": 2
+    },
+    {
+      "external_id": "SYN-1004",
+      "url": "https://example.org/listings/syn-1004",
+      "title": "WBS erforderlich - 4 Zimmer für Familien",
+      "is_wbs": true,
+      "wbs_categories": [],
+      "address": "Testufer 9, 10179 Berlin",
+      "postal_code": "10179",
+      "district_raw": "Mitte",
+      "size_m2": 92.0,
+      "rooms": 4
+    },
+    {
+      "external_id": "SYN-1005",
+      "url": "https://example.org/listings/syn-1005",
+      "title": "Moderne 2-Zimmer-Wohnung (ohne WBS)",
+      "is_wbs": false,
+      "address": "Vorlagenplatz 3, 10247 Berlin",
+      "postal_code": "10247",
+      "district_raw": "Friedrichshain",
+      "rent_warm": 1380.0,
+      "size_m2": 61.0,
+      "rooms": 2
+    },
+    {
+      "external_id": "SYN-1006",
+      "url": "https://example.org/listings/syn-1006",
+      "title": "WBS 180 - 2,5 Zimmer im Grünen",
+      "is_wbs": true,
+      "wbs_categories": ["180"],
+      "address": "Entwurfsring 14, 13507 Berlin",
+      "postal_code": "13507",
+      "district_raw": "Berlin",
+      "rent_warm": 780.0,
+      "size_m2": 64.0,
+      "rooms": 2.5
+    }
+  ]
+}
