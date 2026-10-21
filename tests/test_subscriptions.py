@@ -13,14 +13,17 @@ CONFIG = load_config({"BASE_URL": "https://alerts.example.org", "SECRET_KEY": "t
 
 
 class FakeMailer:
-    def __init__(self):
+    def __init__(self, delivers=True):
+        self.delivers = delivers
         self.sent = []
+        self.headers = []
         self.fail = False
 
-    def send(self, to, subject, body):
+    def send(self, to, subject, body, headers=None):
         if self.fail:
             raise OSError("SMTP down")
         self.sent.append((to, subject, body))
+        self.headers.append(headers or {})
 
     def last_link(self, path):
         body = self.sent[-1][2]

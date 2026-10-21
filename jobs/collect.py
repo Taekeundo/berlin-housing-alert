@@ -3,13 +3,13 @@
 사용법: python -m jobs.collect [수집기 이름]   (기본값: synthetic)
 """
 
-import fcntl
 import sys
 from datetime import datetime, timezone
 
 from collectors import get_collector
 from collectors.base import validate_result
 from config import load_config
+from jobs.lock import AlreadyRunning, exclusive_lock
 import storage
 
 
@@ -46,18 +46,14 @@ def main(argv):
         print(error)
         return 2
 
-    lock_path = config.database_path.with_name("collect.lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock_path, "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("다른 수집 작업이 실행 중이라 종료합니다.")
-            return 1
-
-        conn = storage.connect(config.database_path)
-        storage.init_db(conn)
-        summary = run_collection(conn, collector, config.close_after_missed_runs)
+    try:
+        with exclusive_lock(config.database_path.with_name("collect.lock")):
+            conn = storage.connect(config.database_path)
+            storage.init_db(conn)
+            summary = run_collection(conn, collector, config.close_after_missed_runs)
+    except AlreadyRunning:
+        print("다른 수집 작업이 실행 중이라 종료합니다.")
+        return 1
 
     if summary is None:
         print(f"[{source}] 수집 실패. collection_runs 테이블의 error 를 확인하세요.")

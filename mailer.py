@@ -6,14 +6,18 @@ from email.message import EmailMessage
 
 
 class ConsoleMailer:
+    # 실제로 전달하지 않는다. 발송 기록은 'sent' 가 아니라 'console' 로 남겨야 한다.
+    delivers = False
+
     def __init__(self, sender, stream=None):
         self.sender = sender
         self.stream = stream
 
-    def send(self, to, subject, body):
+    def send(self, to, subject, body, headers=None):
         stream = self.stream or sys.stdout
+        extra = "".join(f"{name}: {value}\n" for name, value in (headers or {}).items())
         print(
-            f"----- [console mail] -----\nFrom: {self.sender}\nTo: {to}\nSubject: {subject}\n\n"
+            f"----- [console mail] -----\nFrom: {self.sender}\nTo: {to}\nSubject: {subject}\n{extra}\n"
             f"{body}\n--------------------------",
             file=stream,
             flush=True,
@@ -21,14 +25,18 @@ class ConsoleMailer:
 
 
 class SmtpMailer:
+    delivers = True
+
     def __init__(self, config):
         self.config = config
 
-    def send(self, to, subject, body):
+    def send(self, to, subject, body, headers=None):
         message = EmailMessage()
         message["From"] = self.config.mail_from
         message["To"] = to
         message["Subject"] = subject
+        for name, value in (headers or {}).items():
+            message[name] = value
         message.set_content(body)
 
         config = self.config

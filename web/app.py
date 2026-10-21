@@ -14,6 +14,7 @@ from collectors.base import WBS_CATEGORIES
 from collectors.synthetic import is_test_listing
 from config import load_config
 from districts import BEZIRKE
+from formatting import decimal, euro
 from mailer import create_mailer
 
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -53,17 +54,8 @@ def create_app(config=None, mailer=None):
     def test_listing(listing):
         return is_test_listing(listing["source"], listing["url"])
 
-    @app.template_filter("euro")
-    def euro(value):
-        if value is None:
-            return "–"
-        return f"{value:,.0f} €".replace(",", ".")
-
-    @app.template_filter("decimal")
-    def decimal(value):
-        if value is None:
-            return "–"
-        return f"{value:g}".replace(".", ",")
+    app.add_template_filter(euro)
+    app.add_template_filter(decimal)
 
     @app.template_filter("berlin_time")
     def berlin_time(value):

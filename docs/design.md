@@ -11,7 +11,9 @@ README의 Phase 1 MVP를 구현하기 위한 설계 결정을 기록합니다.
 | `storage.py` | SQLite 스키마와 저장·조회 함수 | sqlite3 |
 | `districts.py` | 원본 지역명 → 베를린 12개 Bezirk 정규화 | – |
 | `jobs/collect.py` | 수집기 실행 → 정상 수집 검증 → DB 반영 | collectors, storage |
-| `jobs/notify.py` | 신규 매물 × 구독 지역 매칭 → 발송 | storage, mailer |
+| `jobs/notify.py` | 신규 매물 × 구독 조건 매칭 → 발송·재시도 | storage, subscriptions, mailer |
+| `jobs/cleanup.py` | 미인증 구독 신청 정리 | subscriptions |
+| `subscriptions.py` | 구독 신청·인증·해지 | storage, mailer |
 | `mailer.py` | `console`(기본) / `smtp` 발송 | config |
 | `web/` | Flask: 매물 목록, 지역 필터, 구독·해지 | storage |
 
@@ -69,7 +71,18 @@ README의 Phase 1 MVP를 구현하기 위한 설계 결정을 기록합니다.
 
 ### notifications
 
-`(subscriber_id, listing_id)` UNIQUE. `status`(`pending`/`sending`/`sent`/`failed`), `attempts`, `last_error`, `sent_at`.
+`(subscriber_id, listing_id)` UNIQUE. 구독자를 삭제(해지)하면 함께 삭제됩니다(`ON DELETE CASCADE`).
+
+| status | 의미 | 재발송 |
+| --- | --- | --- |
+| `pending` | 발송 대기 | 다음 발송 대상 |
+| `sending` | 발송 직전 표시 | 다음 실행 시작 때 `unknown` 으로 변경 |
+| `sent` | SMTP 서버가 수락함 (실제 발송) | 없음 |
+| `console` | console 모드에서 출력만 함. **실제 발송 아님** | 없음 |
+| `failed` | 발송 실패 | `attempts < MAIL_MAX_ATTEMPTS` 이면 재시도 |
+| `gave_up` | 최대 시도 횟수 도달 | 없음 |
+| `unknown` | 발송 도중 중단되어 성공 여부 불명 | 없음 (중복 위험) |
+| `skipped` | 발송 전에 매물이 마감됨 | 없음 |
 
 ## 결정 1. 수집 실패를 마감으로 판단하지 않는다
 
@@ -85,17 +98,24 @@ README의 Phase 1 MVP를 구현하기 위한 설계 결정을 기록합니다.
   - `missed_runs >= CLOSE_AFTER_MISSED_RUNS`(기본 2)이면 `is_active = 0`, `closed_at` 기록
 - 신규 매물 = 정상 수집에서 처음 등장한 `(source, external_id)`.
 
-## 결정 2. 이메일 재시도와 중복 방지
+## 결정 2. 알림 대상, 재시도, 중복 방지 (`jobs/notify.py`)
 
-- 알림 작업은 확인된 구독자의 지역과 맞는 신규 매물마다 `notifications` 행을 `INSERT OR IGNORE`로 만듭니다.
-  UNIQUE 제약 때문에 같은 매물이 같은 사람에게 두 번 큐에 들어가지 않습니다.
-- 구독 확인 시점 **이후** 처음 수집된 매물만 대상으로 합니다. (구독하자마자 기존 매물 전체가 발송되는 것 방지)
-- 구독자별로 `pending` + 재시도 가능한 `failed` 행을 메일 한 통으로 묶어 보냅니다.
-  1. 발송 직전에 해당 행을 `sending`으로 바꾸고 커밋
-  2. 성공하면 `sent`, `sent_at` 기록
-  3. SMTP 예외가 나면 `failed`, `attempts += 1`, `last_error` 기록. 다음 실행에서 `attempts < MAIL_MAX_ATTEMPTS` 이면 재시도
-- 실행 도중 프로세스가 죽어 `sending`으로 남은 행은 실제 발송 여부를 알 수 없으므로 **자동 재발송하지 않고** 로그로 경고만 남깁니다. 중복 발송을 피하는 쪽을 택한 결정입니다.
-- cron 실행이 겹치지 않도록 작업마다 파일 잠금(`fcntl.flock`)을 사용합니다.
+- **대상 매물:** 활성 구독자의 지역·WBS 등급 조건에 맞는 활성 WBS 매물 중 다음을 모두 만족하는 것
+  - 구독 인증 시각 이후 처음 확인된 매물
+  - 공급처의 **첫 정상 수집(기준 수집)** 에서 확인된 매물이 아님.
+    처음 DB를 채우거나 새 공급처를 연결했을 때 기존 매물이 한꺼번에 "신규"로 발송되는 것을 막습니다.
+- **등급 매칭:** 목록 화면과 같은 `storage.listing_filter` 를 씁니다. 등급 표기가 없는 매물은 특정 등급으로 매칭하지 않고,
+  구독자가 "등급 미표기"를 고르거나 등급을 하나도 고르지 않은 경우에만 포함됩니다.
+- **중복 방지:** `INSERT OR IGNORE` 와 UNIQUE 제약으로 같은 매물이 같은 구독자에게 두 번 큐에 들어가지 않습니다.
+- **발송:** 구독자별로 `pending` 과 재시도 가능한 `failed` 를 메일 한 통으로 묶습니다.
+  1. 해당 행을 `sending` 으로 바꾸고 커밋
+  2. 성공하면 `sent`(SMTP) 또는 `console`(console 모드), `sent_at` 기록
+  3. 예외가 나면 `attempts += 1`, `last_error` 기록, 최대 횟수에 도달하면 `gave_up`, 아니면 `failed`
+- **중단 처리:** 다음 실행 시작 때 남아 있는 `sending` 은 `unknown` 으로 바꾸고 자동 재발송하지 않습니다.
+  알림이 빠질 수 있지만 중복 발송을 피하는 쪽을 택했습니다. 실행 결과에 경고를 출력합니다.
+- **해지:** 모든 알림 메일 본문과 `List-Unsubscribe` 헤더에 해지 링크를 넣습니다. 해지하면 구독자와 알림 행이 삭제됩니다.
+- **동시 실행 방지:** 작업마다 파일 잠금(`jobs/lock.py`)을 사용합니다.
+- **테스트 매물:** 합성 데이터나 예시 도메인 매물은 화면과 메일에 "테스트 매물"로 표시하고 원본 링크를 넣지 않습니다.
 
 ## 결정 3. 메일 발송 방식
 

@@ -59,6 +59,32 @@ CREATE TABLE IF NOT EXISTS subscribers (
     last_email_sent_at TEXT,
     unsubscribe_salt   TEXT NOT NULL
 );
+
+-- 구독자별 매물 알림. UNIQUE 제약으로 같은 매물을 같은 구독자에게 두 번 넣지 않는다.
+-- status:
+--   pending  발송 대기
+--   sending  발송 직전 표시. 다음 실행 시작 때 남아 있으면 결과를 알 수 없으므로 unknown 으로 바꾼다
+--   sent     SMTP 서버가 수락함 (실제 발송)
+--   console  console 모드에서 출력만 함 (실제 발송 아님)
+--   failed   발송 실패. attempts 가 MAIL_MAX_ATTEMPTS 미만이면 다음 실행에서 재시도
+--   gave_up  최대 시도 횟수 도달
+--   unknown  발송 도중 중단되어 성공 여부를 알 수 없음. 중복 위험 때문에 자동 재시도하지 않음
+--   skipped  발송 전에 매물이 마감됨
+CREATE TABLE IF NOT EXISTS notifications (
+    id            INTEGER PRIMARY KEY,
+    subscriber_id INTEGER NOT NULL REFERENCES subscribers (id) ON DELETE CASCADE,
+    listing_id    INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+    status        TEXT NOT NULL CHECK (status IN
+                  ('pending', 'sending', 'sent', 'console', 'failed', 'gave_up', 'unknown', 'skipped')),
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    last_error    TEXT,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    sent_at       TEXT,
+    UNIQUE (subscriber_id, listing_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_status ON notifications (status, subscriber_id);
 """
 
 
@@ -192,8 +218,8 @@ def apply_successful_run(conn, run_id, source, listings, now, close_after_missed
 UNKNOWN = "unknown"
 
 
-def list_active_listings(conn, districts=(), wbs_categories=(), include_non_wbs=False):
-    """활성 매물을 최신순으로 조회한다.
+def listing_filter(districts=(), wbs_categories=(), include_non_wbs=False, table="listings"):
+    """매물 필터 조건을 (WHERE 절 목록, 파라미터) 로 만든다. 목록 화면과 알림이 함께 쓴다.
 
     - districts: Bezirk 이름 목록. UNKNOWN 은 지역을 정규화하지 못한 매물
     - wbs_categories: 등급 목록. UNKNOWN 은 WBS 매물이지만 등급 표기가 없는 매물.
@@ -201,32 +227,38 @@ def list_active_listings(conn, districts=(), wbs_categories=(), include_non_wbs=
     - include_non_wbs: False 면 WBS 매물만
     빈 목록은 해당 조건으로 거르지 않는다는 뜻이다.
     """
-    where = ["is_active = 1"]
+    where = [f"{table}.is_active = 1"]
     params = []
 
     if not include_non_wbs:
-        where.append("is_wbs = 1")
+        where.append(f"{table}.is_wbs = 1")
 
     if districts:
         named = [d for d in districts if d != UNKNOWN]
         parts = []
         if named:
-            parts.append(f"district IN ({', '.join('?' * len(named))})")
+            parts.append(f"{table}.district IN ({', '.join('?' * len(named))})")
             params.extend(named)
         if UNKNOWN in districts:
-            parts.append("district IS NULL")
+            parts.append(f"{table}.district IS NULL")
         where.append(f"({' OR '.join(parts)})")
 
     if wbs_categories:
         parts = []
         for category in wbs_categories:
             if category == UNKNOWN:
-                parts.append("(is_wbs = 1 AND wbs_categories = '')")
+                parts.append(f"({table}.is_wbs = 1 AND {table}.wbs_categories = '')")
             else:
-                parts.append("(',' || wbs_categories || ',') LIKE ?")
+                parts.append(f"(',' || {table}.wbs_categories || ',') LIKE ?")
                 params.append(f"%,{category},%")
         where.append(f"({' OR '.join(parts)})")
 
+    return where, params
+
+
+def list_active_listings(conn, districts=(), wbs_categories=(), include_non_wbs=False):
+    """활성 매물을 최신순으로 조회한다. 조건은 listing_filter 참고."""
+    where, params = listing_filter(districts, wbs_categories, include_non_wbs)
     sql = f"SELECT * FROM listings WHERE {' AND '.join(where)} ORDER BY first_seen DESC, id DESC"
     return conn.execute(sql, params).fetchall()
 
@@ -315,3 +347,88 @@ def delete_unconfirmed_before(conn, cutoff):
         "AND COALESCE(last_email_sent_at, created_at) < ?",
         (cutoff,),
     ).rowcount
+
+
+# --- notifications -----------------------------------------------------------
+
+
+def list_active_subscribers(conn):
+    return conn.execute("SELECT * FROM subscribers WHERE status = 'active' ORDER BY id").fetchall()
+
+
+def mark_interrupted_as_unknown(conn, now):
+    """이전 실행에서 sending 으로 남은 알림을 unknown 으로 바꾸고 건수를 반환한다."""
+    return conn.execute(
+        "UPDATE notifications SET status = 'unknown', updated_at = ?, "
+        "last_error = '발송 도중 중단되어 성공 여부를 알 수 없음' WHERE status = 'sending'",
+        (now,),
+    ).rowcount
+
+
+def enqueue_notifications(conn, subscriber, districts, wbs_categories, now):
+    """구독자 조건에 맞는 신규 매물을 pending 으로 추가하고 추가 건수를 반환한다.
+
+    대상: 활성 WBS 매물 중
+    - 구독 인증 이후 처음 확인된 매물
+    - 공급처의 첫 정상 수집(기준 수집)에서 확인된 매물은 제외
+      (처음 DB를 채울 때 기존 매물이 한꺼번에 신규로 발송되는 것 방지)
+    """
+    where, params = listing_filter(districts, wbs_categories, include_non_wbs=False)
+    where += [
+        "listings.first_seen >= ?",
+        "listings.first_seen_run_id <> ("
+        "SELECT MIN(r.id) FROM collection_runs r "
+        "WHERE r.source = listings.source AND r.status = 'success')",
+    ]
+    params.append(subscriber["confirmed_at"])
+    sql = (
+        "INSERT OR IGNORE INTO notifications (subscriber_id, listing_id, status, created_at, updated_at) "
+        f"SELECT ?, listings.id, 'pending', ?, ? FROM listings WHERE {' AND '.join(where)}"
+    )
+    return conn.execute(sql, [subscriber["id"], now, now, *params]).rowcount
+
+
+def due_notifications(conn, max_attempts):
+    """발송할 알림(대기 중이거나 재시도 가능한 실패)을 구독자·매물 정보와 함께 반환한다."""
+    return conn.execute(
+        "SELECT n.id AS notification_id, n.subscriber_id, n.status AS notification_status, "
+        "n.attempts, l.* FROM notifications n "
+        "JOIN subscribers s ON s.id = n.subscriber_id "
+        "JOIN listings l ON l.id = n.listing_id "
+        "WHERE s.status = 'active' AND (n.status = 'pending' OR (n.status = 'failed' AND n.attempts < ?)) "
+        "ORDER BY n.subscriber_id, l.first_seen, l.id",
+        (max_attempts,),
+    ).fetchall()
+
+
+def _set_status(conn, ids, sql, params):
+    if ids:
+        conn.execute(f"{sql} WHERE id IN ({', '.join('?' * len(ids))})", [*params, *ids])
+
+
+def mark_notifications(conn, ids, status, now):
+    _set_status(conn, ids, "UPDATE notifications SET status = ?, updated_at = ?", (status, now))
+
+
+def mark_notifications_delivered(conn, ids, status, now):
+    _set_status(
+        conn,
+        ids,
+        "UPDATE notifications SET status = ?, attempts = attempts + 1, sent_at = ?, updated_at = ?, "
+        "last_error = NULL",
+        (status, now, now),
+    )
+
+
+def mark_notifications_failed(conn, ids, error, max_attempts, now):
+    _set_status(
+        conn,
+        ids,
+        "UPDATE notifications SET attempts = attempts + 1, last_error = ?, updated_at = ?, "
+        "status = CASE WHEN attempts + 1 >= ? THEN 'gave_up' ELSE 'failed' END",
+        (error, now, max_attempts),
+    )
+
+
+def notification_counts(conn):
+    return dict(conn.execute("SELECT status, COUNT(*) FROM notifications GROUP BY status").fetchall())
