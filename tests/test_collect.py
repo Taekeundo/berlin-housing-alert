@@ -230,3 +230,29 @@ def test_other_sources_are_not_marked_missing(conn, collector):
 
     row = storage.get_listing_by_external_id(conn, "other", "X")
     assert (row["is_active"], row["missed_runs"]) == (1, 0)
+
+
+def test_started_at_is_run_start_and_first_seen_is_commit_time(conn, collector):
+    times = iter(["2026-10-20T10:00:00+00:00", "2026-10-20T10:03:00+00:00"])
+    collector.returns(make_listing("A"))
+
+    summary = run_collection(conn, collector, close_after_missed_runs=2, clock=lambda: next(times))
+
+    run_row = storage.get_run(conn, summary.run_id)
+    assert run_row["started_at"] == "2026-10-20T10:00:00+00:00"
+    assert run_row["finished_at"] == "2026-10-20T10:03:00+00:00"
+    row = listing_row(conn, "A")
+    assert row["first_seen"] == row["last_seen"] == "2026-10-20T10:03:00+00:00"
+
+
+def test_existing_listing_first_seen_is_not_changed_by_later_runs(conn, collector):
+    collector.returns(make_listing("A"))
+    run(conn, collector, now="2026-10-20T10:00:00+00:00")
+    times = iter(["2026-10-20T11:00:00+00:00", "2026-10-20T11:05:00+00:00"])
+    collector.returns(make_listing("A"), make_listing("B"))
+
+    run_collection(conn, collector, close_after_missed_runs=2, clock=lambda: next(times))
+
+    assert listing_row(conn, "A")["first_seen"] == "2026-10-20T10:00:00+00:00"
+    assert listing_row(conn, "A")["last_seen"] == "2026-10-20T11:05:00+00:00"
+    assert listing_row(conn, "B")["first_seen"] == "2026-10-20T11:05:00+00:00"

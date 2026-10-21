@@ -43,8 +43,11 @@ class Feed:
     def __init__(self, name="feed"):
         self.name = name
         self.listings = []
+        self.during = None  # 수집 도중에 일어나는 일 (예: 사용자의 구독 인증)
 
     def collect(self):
+        if self.during:
+            self.during()
         return CollectionResult(listings=list(self.listings), complete=True)
 
 
@@ -556,3 +559,43 @@ def test_one_failing_recipient_does_not_stop_others(conn, feed):
 
     assert (summary.failed, summary.emails) == (1, 1)
     assert [to for to, _, _ in mailer.sent] == ["second@example.org"]
+
+
+# --- 긴 수집 도중 구독 인증 (first_seen = 수집 성공 후 DB 반영 직전 시각) -------------
+
+
+def clock_at(*minutes):
+    """호출될 때마다 다음 시각을 돌려주는 시계 (수집 시작, DB 반영 직전 순)."""
+    values = iter(at(m) for m in minutes)
+    return lambda: next(values)
+
+
+def test_listing_found_in_collection_during_which_user_confirmed_is_notified(conn, feed, mailer):
+    collect(conn, feed, 0, listing("A"))
+    signup = FakeMailer()
+    subscriptions.request_subscription(
+        conn, signup, CONFIG, "person@example.org", (), (), now=T0 + timedelta(minutes=5)
+    )
+    token = parse_qs(urlparse(signup.last_link("/confirm")).query)["token"][0]
+
+    # 10분에 수집 시작 → 11분에 인증 완료 → 13분에 수집 종료·DB 반영
+    feed.listings = [listing("A"), listing("B")]
+    feed.during = lambda: subscriptions.confirm_subscription(conn, token, now=T0 + timedelta(minutes=11))
+    run_collection(conn, feed, 2, clock=clock_at(10, 13))
+
+    notify(conn, mailer, 14)
+
+    assert mailed_ids(mailer) == ["B"]
+
+
+def test_user_confirmed_after_collection_completed_gets_no_alert_for_existing_listings(conn, feed, mailer):
+    collect(conn, feed, 0, listing("A"))
+    feed.listings = [listing("A"), listing("B")]
+    run_collection(conn, feed, 2, clock=clock_at(10, 13))  # B 는 13분부터 DB·목록 화면에 보임
+    add_subscriber(conn, "person@example.org", 14)
+
+    notify(conn, mailer, 15)
+    run_collection(conn, feed, 2, clock=clock_at(20, 21))
+    notify(conn, mailer, 22)
+
+    assert mailer.sent == []

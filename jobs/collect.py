@@ -17,9 +17,18 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def run_collection(conn, collector, close_after_missed_runs, now=None):
-    """수집을 한 번 실행한다. 정상 수집이면 RunSummary, 실패면 None 을 반환한다."""
-    now = now or utc_now()
+def run_collection(conn, collector, close_after_missed_runs, now=None, clock=utc_now):
+    """수집을 한 번 실행한다. 정상 수집이면 RunSummary, 실패면 None 을 반환한다.
+
+    시각은 두 번 잰다.
+    - collection_runs.started_at: 수집 시작 시각
+    - first_seen / last_seen / finished_at: 수집이 성공한 뒤 DB 에 반영하기 직전 시각.
+      긴 수집 도중 구독 인증을 마친 사용자도, 그 수집에서 새로 발견된 매물을 알림으로 받게 된다.
+    now 를 주면 두 시각 모두 그 값을 쓴다 (테스트용).
+    """
+    if now is not None:
+        clock = lambda: now
+    now = clock()
     run_id = storage.start_run(conn, collector.name, now)
     try:
         result = collector.collect()
@@ -33,7 +42,7 @@ def run_collection(conn, collector, close_after_missed_runs, now=None):
         return None
 
     return storage.apply_successful_run(
-        conn, run_id, collector.name, result.listings, now, close_after_missed_runs
+        conn, run_id, collector.name, result.listings, clock(), close_after_missed_runs
     )
 
 
