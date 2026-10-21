@@ -3,10 +3,12 @@
 실행: flask --app web.app run   (프로젝트 루트에서)
 """
 
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from flask import Flask, g, redirect, render_template, request, url_for
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 import storage
 import subscriptions
@@ -16,16 +18,23 @@ from config import load_config
 from districts import BEZIRKE
 from formatting import decimal, euro
 from mailer import create_mailer
+from web.ratelimit import RateLimiter
 
 BERLIN = ZoneInfo("Europe/Berlin")
 
 
-def create_app(config=None, mailer=None):
+def create_app(config=None, mailer=None, clock=time.monotonic):
     config = config or load_config()
     mailer = mailer or create_mailer(config)
     app = Flask(__name__)
     app.config["SECRET_KEY"] = config.secret_key
     app.config["DATABASE_PATH"] = config.database_path
+    if config.trusted_proxy_count:
+        # 설정한 수만큼의 프록시가 붙인 X-Forwarded-For 값만 믿는다. 기본값 0 이면 헤더를 무시한다.
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=config.trusted_proxy_count)
+    subscribe_limiter = RateLimiter(
+        config.subscribe_rate_limit, config.subscribe_rate_window_minutes * 60, clock
+    )
 
     def get_db():
         if "db" not in g:
@@ -113,6 +122,15 @@ def create_app(config=None, mailer=None):
 
     @app.post("/subscribe")
     def subscribe_submit():
+        retry_after = subscribe_limiter.hit(request.remote_addr or "unknown")
+        if retry_after:
+            page, status = message(
+                "잠시 후 다시 시도해 주세요",
+                "짧은 시간에 신청이 너무 많이 들어왔습니다. 몇 분 뒤에 다시 신청해 주세요.",
+                429,
+            )
+            return page, status, {"Retry-After": str(retry_after)}
+
         email = request.form.get("email", "")
         preferences = subscriptions.make_preferences(
             request.form.getlist("district"), request.form.getlist("wbs")
@@ -125,8 +143,9 @@ def create_app(config=None, mailer=None):
             return render_subscribe(
                 email, preferences.districts, preferences.wbs_categories, str(error), 400
             )
-        except Exception:
-            app.logger.exception("구독 확인 메일 발송 실패")
+        except Exception as error:
+            # 예외 메시지에 받는 주소가 들어갈 수 있으므로 종류만 남긴다
+            app.logger.error("구독 확인 메일 발송 실패: %s", type(error).__name__)
             return message(
                 "메일을 보내지 못했습니다",
                 "잠시 후 다시 시도해 주세요.",

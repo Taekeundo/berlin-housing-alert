@@ -392,3 +392,167 @@ def test_synthetic_listing_is_labelled_in_email(conn, mailer):
     assert "[테스트 매물]" in body
     assert "없음 (개발용 합성 매물)" in body
     assert "landlord.test" not in body
+
+
+# --- 리뷰 5: 신규 매물과 구독 인증 시각이 같은 초인 경우 ---------------------------
+
+
+def test_listing_first_seen_in_same_second_as_confirmation_is_notified(conn, feed, mailer):
+    """기준: first_seen >= confirmed_at (같은 초 포함). 놓치는 쪽보다 보내는 쪽을 택한다."""
+    collect(conn, feed, 0, listing("A"))
+    add_subscriber(conn, "person@example.org", 20)  # 인증 시각 = at(20)
+    collect(conn, feed, 20, listing("A"), listing("B"))  # first_seen = at(20)
+
+    notify(conn, mailer, 30)
+
+    assert mailed_ids(mailer) == ["B"]
+
+
+def test_listing_first_seen_one_second_before_confirmation_is_not_notified(conn, feed, mailer):
+    collect(conn, feed, 0, listing("A"))
+    feed.listings = [listing("A"), listing("B")]
+    run_collection(conn, feed, 2, now=(T0 + timedelta(minutes=20, seconds=-1)).isoformat(timespec="seconds"))
+    add_subscriber(conn, "person@example.org", 20)
+
+    notify(conn, mailer, 30)
+
+    assert mailer.sent == []
+
+
+def test_stored_timestamps_share_one_comparable_format():
+    """시각은 문자열로 비교하므로 모든 작업이 같은 UTC 형식(초 단위, +00:00)을 써야 한다."""
+    from jobs import collect as collect_job, notify as notify_job
+
+    pattern = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
+    values = [
+        collect_job.utc_now(),
+        notify_job.utc_now(),
+        subscriptions._iso(subscriptions.utc_now()),
+    ]
+    assert all(pattern.match(value) for value in values), values
+
+
+# --- 리뷰 2: 발송 전 오류와 발송 여부 불명 구분 -----------------------------------
+
+
+def test_render_error_before_sending_is_failed_not_unknown(conn, feed, mailer, monkeypatch):
+    import jobs.notify as notify_job
+
+    baseline_with_subscriber(conn, feed)
+    collect(conn, feed, 20, listing("A"), listing("B"))
+    original = notify_job.render_email
+    monkeypatch.setattr(notify_job, "render_email", lambda *a: (_ for _ in ()).throw(ValueError("bad template")))
+
+    summary = notify(conn, mailer, 30)
+
+    row = conn.execute("SELECT * FROM notifications").fetchone()
+    assert (row["status"], row["attempts"]) == ("failed", 1)
+    assert row["last_error"].startswith("발송 전 오류")
+    assert summary.failed == 1 and mailer.sent == []
+
+    monkeypatch.setattr(notify_job, "render_email", original)
+    second = notify(conn, mailer, 40)
+
+    assert second.recovered_unknown == 0
+    assert statuses(conn) == {"B": "sent"}
+
+
+def test_smtp_error_after_message_accepted_is_not_reported_as_failure(monkeypatch):
+    """서버가 메시지를 받은 뒤 연결 종료(QUIT)에서 난 오류는 재발송 대상이 아니다."""
+    import smtplib
+
+    import mailer as mailer_module
+
+    events = []
+
+    class FakeSMTP:
+        def __init__(self, *args, **kwargs):
+            events.append("connect")
+
+        def starttls(self):
+            events.append("starttls")
+
+        def login(self, user, password):
+            events.append("login")
+
+        def send_message(self, message):
+            events.append("send")
+
+        def quit(self):
+            raise smtplib.SMTPServerDisconnected("connection dropped")
+
+        def close(self):
+            events.append("close")
+
+    monkeypatch.setattr(mailer_module.smtplib, "SMTP", FakeSMTP)
+    smtp_config = load_config(
+        {"MAIL_MODE": "smtp", "SMTP_HOST": "smtp.invalid", "SECRET_KEY": "x" * 32, "SMTP_USER": "u"}
+    )
+
+    mailer_module.SmtpMailer(smtp_config).send("person@example.org", "s", "b")
+
+    assert events == ["connect", "starttls", "login", "send", "close"]
+
+
+# --- 리뷰 3: 종료 코드와 경고 로그 -------------------------------------------------
+
+
+def test_exit_code_policy():
+    from jobs.notify import EXIT_ATTENTION, EXIT_OK, EXIT_RETRY_PENDING, NotifySummary, exit_code
+
+    assert exit_code(NotifySummary(emails=3, delivered=3)) == EXIT_OK
+    assert exit_code(NotifySummary(failed=1)) == EXIT_RETRY_PENDING
+    assert exit_code(NotifySummary(failed=1, gave_up=1)) == EXIT_ATTENTION
+    assert exit_code(NotifySummary(recovered_unknown=1)) == EXIT_ATTENTION
+    assert len({EXIT_OK, EXIT_RETRY_PENDING, EXIT_ATTENTION, 1}) == 4  # 1 은 예기치 않은 오류
+
+
+def test_main_returns_codes_and_logs_without_personal_data(tmp_path, monkeypatch, caplog):
+    import logging
+
+    import jobs.notify as notify_job
+
+    db = tmp_path / "app.db"
+    conn = storage.connect(db)
+    storage.init_db(conn)
+    feed = Feed()
+    baseline_with_subscriber(conn, feed)
+    collect(conn, feed, 20, listing("A"), listing("B"))
+    conn.close()
+
+    failing = FakeMailer()
+    failing.fail = True
+    monkeypatch.setenv("DATABASE_PATH", str(db))
+    monkeypatch.setenv("MAIL_MAX_ATTEMPTS", "2")
+    monkeypatch.setattr(notify_job, "create_mailer", lambda config: failing)
+    caplog.set_level(logging.INFO, logger="jobs.notify")
+
+    assert notify_job.main() == notify_job.EXIT_RETRY_PENDING
+    assert any(r.levelno == logging.WARNING for r in caplog.records)
+
+    caplog.clear()
+    assert notify_job.main() == notify_job.EXIT_ATTENTION
+    assert any(r.levelno == logging.ERROR for r in caplog.records)
+    assert "person@example.org" not in caplog.text
+
+    caplog.clear()
+    failing.fail = False
+    assert notify_job.main() == notify_job.EXIT_OK
+
+
+def test_one_failing_recipient_does_not_stop_others(conn, feed):
+    class PickyMailer(FakeMailer):
+        def send(self, to, subject, body, headers=None):
+            if to == "person@example.org":
+                raise OSError("temporary failure")
+            super().send(to, subject, body, headers)
+
+    baseline_with_subscriber(conn, feed)
+    add_subscriber(conn, "second@example.org", 10)
+    collect(conn, feed, 20, listing("A"), listing("B"))
+    mailer = PickyMailer()
+
+    summary = notify(conn, mailer, 30)
+
+    assert (summary.failed, summary.emails) == (1, 1)
+    assert [to for to, _, _ in mailer.sent] == ["second@example.org"]

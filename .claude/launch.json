@@ -6,6 +6,7 @@
       "runtimeExecutable": "env",
       "runtimeArgs": [
         "BASE_URL=http://localhost:5050",
+        "MAIL_CONSOLE_OUTBOX=data/outbox",
         ".venv/bin/flask",
         "--app",
         "web.app",

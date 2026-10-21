@@ -6,9 +6,20 @@
 1. 이전 실행에서 'sending' 으로 남은 알림 → 'unknown' (중복 위험 때문에 재발송하지 않음)
 2. 활성 구독자마다 조건에 맞는 신규 매물을 'pending' 으로 추가 (UNIQUE 로 중복 방지)
 3. 구독자별로 대기·재시도 대상을 메일 한 통으로 묶어 발송
-   'sending' 표시를 먼저 커밋한 뒤 발송하고, 결과에 따라 sent / console / failed / gave_up 기록
+   메일 내용을 먼저 만들고(실패하면 '발송 전 오류'로 failed), 'sending' 표시를 커밋한 직후 발송한다.
+   'sending' 과 발송 사이에는 발송 호출 외의 작업이 없으므로, unknown 은 발송 중 중단된 경우만 뜻한다.
+
+종료 코드 (cron·systemd 가 실패를 감지할 수 있도록)
+    0  정상 (다른 알림 작업이 실행 중이라 건너뛴 경우 포함)
+    1  예기치 않은 오류 (DB 오류 등. 파이썬 기본값)
+    2  일부 발송 실패, 다음 실행에서 재시도 예정 (일시적 오류일 수 있음)
+    3  운영자 확인 필요: 이번 실행에서 gave_up(재시도 포기) 또는 unknown(발송 여부 불명) 발생
+한 구독자의 발송 실패는 다른 구독자 발송을 막지 않는다.
+
+로그에는 이메일 주소를 남기지 않고 구독자 ID와 건수만 남긴다.
 """
 
+import logging
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -21,6 +32,12 @@ from config import load_config
 from formatting import decimal, euro
 from jobs.lock import AlreadyRunning, exclusive_lock
 from mailer import create_mailer
+
+log = logging.getLogger(__name__)
+
+EXIT_OK = 0
+EXIT_RETRY_PENDING = 2
+EXIT_ATTENTION = 3
 
 
 @dataclass
@@ -37,6 +54,22 @@ class NotifySummary:
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def exit_code(summary):
+    if summary.gave_up or summary.recovered_unknown:
+        return EXIT_ATTENTION
+    if summary.failed:
+        return EXIT_RETRY_PENDING
+    return EXIT_OK
+
+
+def _record_failure(conn, summary, config, rows, ids, error, now):
+    with conn:
+        storage.mark_notifications_failed(conn, ids, error, config.mail_max_attempts, now)
+    gave_up = sum(1 for row in rows if row["attempts"] + 1 >= config.mail_max_attempts)
+    summary.gave_up += gave_up
+    summary.failed += len(rows) - gave_up
 
 
 def _listing_block(index, listing):
@@ -102,20 +135,23 @@ def run_notifications(conn, mailer, config, now=None):
             continue  # 처리 도중 해지된 경우. 해지 시 알림 행도 함께 삭제된다
 
         ids = [row["notification_id"] for row in rows]
+        try:
+            subject, body, headers = render_email(config, subscriber, rows)
+        except Exception as error:
+            # 아직 발송하지 않았으므로 확실한 실패다. unknown 이 되지 않는다.
+            log.error("구독자 %s: 메일 내용 생성 실패 (발송 전) %s", subscriber_id, type(error).__name__)
+            _record_failure(
+                conn, summary, config, rows, ids, f"발송 전 오류: {type(error).__name__}: {error}", now
+            )
+            continue
+
         with conn:
             storage.mark_notifications(conn, ids, "sending", now)
-
-        subject, body, headers = render_email(config, subscriber, rows)
         try:
             mailer.send(subscriber["email"], subject, body, headers=headers)
         except Exception as error:
-            with conn:
-                storage.mark_notifications_failed(
-                    conn, ids, f"{type(error).__name__}: {error}", config.mail_max_attempts, now
-                )
-            gave_up = sum(1 for row in rows if row["attempts"] + 1 >= config.mail_max_attempts)
-            summary.gave_up += gave_up
-            summary.failed += len(rows) - gave_up
+            log.warning("구독자 %s: 발송 실패 %s (%d건)", subscriber_id, type(error).__name__, len(ids))
+            _record_failure(conn, summary, config, rows, ids, f"발송 오류: {type(error).__name__}: {error}", now)
             continue
 
         status = "sent" if mailer.delivers else "console"
@@ -130,28 +166,45 @@ def run_notifications(conn, mailer, config, now=None):
     return summary
 
 
+def report(summary, counts, mail_mode):
+    mode = "실제 발송" if mail_mode == "smtp" else "console 출력만, 실제 발송 없음"
+    log.info(
+        "알림 작업 (%s): 메일 %d통, 신규 대기 %d건, 발송 %d건, console %d건, 실패(재시도 예정) %d건, "
+        "포기 %d건, 마감으로 건너뜀 %d건, 결과 불명 처리 %d건",
+        mode, summary.emails, summary.queued, summary.delivered, summary.console,
+        summary.failed, summary.gave_up, summary.skipped, summary.recovered_unknown,
+    )
+    if summary.failed:
+        log.warning("발송 실패 %d건은 다음 실행에서 재시도합니다.", summary.failed)
+    if summary.gave_up:
+        log.error("최대 시도 횟수에 도달해 %d건의 발송을 포기했습니다 (status='gave_up').", summary.gave_up)
+    if summary.recovered_unknown:
+        log.error(
+            "이전 실행이 발송 도중 중단되어 %d건의 발송 여부를 알 수 없습니다 (status='unknown'). "
+            "중복 위험 때문에 자동 재발송하지 않습니다.",
+            summary.recovered_unknown,
+        )
+    unresolved = {status: counts.get(status, 0) for status in ("gave_up", "unknown")}
+    if any(unresolved.values()):
+        log.warning("누적 미해결 알림: gave_up %d건, unknown %d건", unresolved["gave_up"], unresolved["unknown"])
+
+
 def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     config = load_config()
     try:
         with exclusive_lock(config.database_path.with_name("notify.lock")):
             conn = storage.connect(config.database_path)
             storage.init_db(conn)
             summary = run_notifications(conn, create_mailer(config), config)
+            counts = storage.notification_counts(conn)
             conn.close()
     except AlreadyRunning:
-        print("다른 알림 작업이 실행 중이라 종료합니다.")
-        return 1
+        log.info("다른 알림 작업이 실행 중이라 이번 실행은 건너뜁니다.")
+        return EXIT_OK
 
-    mode = "실제 발송" if config.mail_mode == "smtp" else "console 출력만, 실제 발송 없음"
-    print(
-        f"알림 작업 ({mode}): 메일 {summary.emails}통, 신규 대기 {summary.queued}건, "
-        f"발송 {summary.delivered}건, console {summary.console}건, 실패(재시도 예정) {summary.failed}건, "
-        f"포기 {summary.gave_up}건, 마감으로 건너뜀 {summary.skipped}건, "
-        f"결과 불명 처리 {summary.recovered_unknown}건"
-    )
-    if summary.recovered_unknown:
-        print("주의: 이전 실행이 발송 도중 중단된 알림이 있습니다. notifications.status = 'unknown' 을 확인하세요.")
-    return 0
+    report(summary, counts, config.mail_mode)
+    return exit_code(summary)
 
 
 if __name__ == "__main__":

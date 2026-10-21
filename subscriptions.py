@@ -127,8 +127,9 @@ def request_subscription(conn, mailer, config, raw_email, districts, categories,
     """구독을 신청한다. 메일 발송에 실패하면 DB 변경도 되돌리고 예외를 그대로 올린다.
 
     - 새 주소: 인증 대기 상태로 저장하고 인증 메일 발송
-    - 인증 대기 중인 주소: 조건을 갱신하고, 재발송 간격이 지났으면 새 토큰으로 다시 발송
-      (이전 링크는 무효가 된다)
+    - 인증 대기 중인 주소: 재발송 간격이 지났으면 조건을 갱신하고 새 토큰으로 다시 발송
+      (이전 링크는 무효가 된다). 간격 안이면 아무것도 바꾸지 않는다.
+      조건은 반드시 새 인증 메일과 함께 바뀌어야, 메일에 적힌 조건과 인증 후 적용되는 조건이 같다.
     - 이미 구독 중인 주소: 조건은 바꾸지 않고, 재발송 간격이 지났으면 안내 메일만 발송
     """
     now = now or utc_now()
@@ -149,10 +150,10 @@ def request_subscription(conn, mailer, config, raw_email, districts, categories,
             )
             _send_confirmation(conn, mailer, config, subscriber_id, email, preferences, now)
         elif row["status"] == "pending":
-            storage.update_pending_preferences(
-                conn, row["id"], joined(preferences.districts), joined(preferences.wbs_categories)
-            )
             if not _cooldown_active(row, now):
+                storage.update_pending_preferences(
+                    conn, row["id"], joined(preferences.districts), joined(preferences.wbs_categories)
+                )
                 _send_confirmation(conn, mailer, config, row["id"], email, preferences, now)
         elif not _cooldown_active(row, now):
             _send_already_subscribed(conn, mailer, config, row, now)

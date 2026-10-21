@@ -133,16 +133,29 @@ def test_unknown_preferences_are_dropped(conn, mailer):
     assert (row["districts"], row["wbs_categories"]) == ("Mitte,unknown", "100,unknown")
 
 
-def test_duplicate_pending_request_within_cooldown_updates_preferences_only(conn, mailer):
-    subscribe(conn, mailer)
+def test_cooldown_rerequest_keeps_conditions_shown_in_confirmation_mail(conn, mailer):
+    """[리뷰 1] 새 메일을 보내지 않는 재신청이 인증 메일과 다른 조건을 활성화하면 안 된다."""
+    subscribe(conn, mailer, districts=("Spandau",), categories=("140",))
     first_token = confirm_token(mailer)
+    first_body = mailer.sent[0][2]
 
-    subscribe(conn, mailer, districts=("Mitte",), now=NOW + timedelta(minutes=1))
+    subscribe(conn, mailer, districts=("Mitte",), categories=("220",), now=NOW + timedelta(minutes=1))
 
     assert len(mailer.sent) == 1
-    row = storage.get_subscriber_by_email(conn, "person@example.org")
-    assert row["districts"] == "Mitte"
-    assert subscriptions.find_pending_by_token(conn, first_token, now=NOW) is not None
+    row = subscriptions.confirm_subscription(conn, first_token, now=NOW + timedelta(minutes=2))
+    assert (row["districts"], row["wbs_categories"]) == ("Spandau", "140")
+    assert "지역: Spandau" in first_body and "WBS 등급: WBS 140" in first_body
+
+
+def test_rerequest_after_cooldown_mail_and_activation_use_new_conditions(conn, mailer):
+    subscribe(conn, mailer, districts=("Spandau",), categories=("140",))
+    later = NOW + subscriptions.RESEND_COOLDOWN
+
+    subscribe(conn, mailer, districts=("Mitte",), categories=("220",), now=later)
+
+    assert "지역: Mitte" in mailer.sent[-1][2] and "WBS 등급: WBS 220" in mailer.sent[-1][2]
+    row = subscriptions.confirm_subscription(conn, confirm_token(mailer), now=later)
+    assert (row["districts"], row["wbs_categories"]) == ("Mitte", "220")
 
 
 def test_duplicate_pending_request_after_cooldown_replaces_token(conn, mailer):

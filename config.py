@@ -35,6 +35,10 @@ class Config:
     mail_max_attempts: int
     confirm_token_ttl_hours: int
     unconfirmed_retention_days: int
+    subscribe_rate_limit: int
+    subscribe_rate_window_minutes: int
+    trusted_proxy_count: int
+    mail_console_outbox: Path | None
 
 
 def _bool(value, name):
@@ -46,14 +50,23 @@ def _bool(value, name):
     raise ConfigError(f"{name} 값이 올바르지 않습니다: {value!r}")
 
 
-def _positive_int(value, name):
+def _int_at_least(value, name, minimum):
     try:
         number = int(value)
     except ValueError:
         raise ConfigError(f"{name} 는 정수여야 합니다: {value!r}") from None
-    if number < 1:
-        raise ConfigError(f"{name} 는 1 이상이어야 합니다: {number}")
+    if number < minimum:
+        raise ConfigError(f"{name} 는 {minimum} 이상이어야 합니다: {number}")
     return number
+
+
+def _positive_int(value, name):
+    return _int_at_least(value, name, 1)
+
+
+def _project_path(value):
+    path = Path(value)
+    return path if path.is_absolute() else PROJECT_ROOT / path
 
 
 def load_config(environ=None):
@@ -65,9 +78,8 @@ def load_config(environ=None):
     def get(name, default=""):
         return environ.get(name, default).strip()
 
-    database_path = Path(get("DATABASE_PATH", "data/app.db"))
-    if not database_path.is_absolute():
-        database_path = PROJECT_ROOT / database_path
+    database_path = _project_path(get("DATABASE_PATH", "data/app.db"))
+    outbox = get("MAIL_CONSOLE_OUTBOX")
 
     mail_mode = get("MAIL_MODE", "console").lower()
     if mail_mode not in MAIL_MODES:
@@ -94,6 +106,12 @@ def load_config(environ=None):
         unconfirmed_retention_days=_positive_int(
             get("UNCONFIRMED_RETENTION_DAYS", "7"), "UNCONFIRMED_RETENTION_DAYS"
         ),
+        subscribe_rate_limit=_positive_int(get("SUBSCRIBE_RATE_LIMIT", "5"), "SUBSCRIBE_RATE_LIMIT"),
+        subscribe_rate_window_minutes=_positive_int(
+            get("SUBSCRIBE_RATE_WINDOW_MINUTES", "10"), "SUBSCRIBE_RATE_WINDOW_MINUTES"
+        ),
+        trusted_proxy_count=_int_at_least(get("TRUSTED_PROXY_COUNT", "0"), "TRUSTED_PROXY_COUNT", 0),
+        mail_console_outbox=_project_path(outbox) if outbox else None,
     )
 
     if config.mail_mode == "smtp":

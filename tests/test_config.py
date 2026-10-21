@@ -61,3 +61,17 @@ def test_smtp_mode_requires_real_secret_key(secret):
 
     with pytest.raises(ConfigError, match="SECRET_KEY"):
         load_config(env)
+
+
+def test_rate_limit_and_proxy_defaults():
+    config = load_config({})
+
+    assert (config.subscribe_rate_limit, config.subscribe_rate_window_minutes) == (5, 10)
+    assert config.trusted_proxy_count == 0
+    assert config.mail_console_outbox is None
+
+
+def test_trusted_proxy_count_may_be_zero_but_not_negative():
+    assert load_config({"TRUSTED_PROXY_COUNT": "0"}).trusted_proxy_count == 0
+    with pytest.raises(ConfigError, match="TRUSTED_PROXY_COUNT"):
+        load_config({"TRUSTED_PROXY_COUNT": "-1"})

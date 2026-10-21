@@ -158,3 +158,68 @@ def test_listing_page_links_to_subscribe_with_filters(client):
     html = client.get("/?district=Spandau&wbs=140").get_data(as_text=True)
 
     assert 'href="/subscribe?district=Spandau&amp;wbs=140"' in html
+
+
+# --- 리뷰 4: 구독 신청 요청 제한 ---------------------------------------------------
+
+
+def limited_client(tmp_path, mailer, clock, **env):
+    values = {"SECRET_KEY": "test-secret", "SUBSCRIBE_RATE_LIMIT": "3", "SUBSCRIBE_RATE_WINDOW_MINUTES": "10"}
+    values.update(env)
+    config = replace(load_config(values), database_path=tmp_path / "app.db")
+    return create_app(config, mailer=mailer, clock=clock).test_client()
+
+
+def post_from(client, ip, email="person@example.org", forwarded=None):
+    headers = {"X-Forwarded-For": forwarded} if forwarded else {}
+    return client.post(
+        "/subscribe", data={"email": email}, headers=headers, environ_base={"REMOTE_ADDR": ip}
+    )
+
+
+def test_subscribe_requests_are_rate_limited_per_ip(tmp_path, mailer):
+    now = [1000.0]
+    client = limited_client(tmp_path, mailer, clock=lambda: now[0])
+
+    codes = [post_from(client, "203.0.113.5", f"user{i}@example.org").status_code for i in range(4)]
+
+    assert codes == [303, 303, 303, 429]
+    blocked = post_from(client, "203.0.113.5", "user9@example.org")
+    assert blocked.status_code == 429
+    assert int(blocked.headers["Retry-After"]) > 0
+    assert post_from(client, "198.51.100.7", "other@example.org").status_code == 303
+
+    now[0] += 10 * 60 + 1
+    assert post_from(client, "203.0.113.5", "user9@example.org").status_code == 303
+
+
+def test_forwarded_header_is_ignored_without_trusted_proxy(tmp_path, mailer):
+    client = limited_client(tmp_path, mailer, clock=lambda: 1000.0)
+
+    codes = [
+        post_from(client, "203.0.113.5", f"user{i}@example.org", forwarded=f"192.0.2.{i}").status_code
+        for i in range(4)
+    ]
+
+    assert codes[-1] == 429
+
+
+def test_forwarded_header_is_used_with_one_trusted_proxy(tmp_path, mailer):
+    client = limited_client(tmp_path, mailer, clock=lambda: 1000.0, TRUSTED_PROXY_COUNT="1")
+
+    codes = [
+        post_from(client, "127.0.0.1", f"user{i}@example.org", forwarded=f"192.0.2.{i}").status_code
+        for i in range(4)
+    ]
+    assert codes == [303, 303, 303, 303]
+
+    same = [post_from(client, "127.0.0.1", f"x{i}@example.org", forwarded="192.0.2.50").status_code for i in range(4)]
+    assert same[-1] == 429
+
+
+def test_rate_limit_does_not_apply_to_pages_or_confirmation(tmp_path, mailer):
+    client = limited_client(tmp_path, mailer, clock=lambda: 1000.0, SUBSCRIBE_RATE_LIMIT="1")
+    post_from(client, "203.0.113.5")
+
+    assert client.get("/subscribe", environ_base={"REMOTE_ADDR": "203.0.113.5"}).status_code == 200
+    assert client.get("/", environ_base={"REMOTE_ADDR": "203.0.113.5"}).status_code == 200

@@ -369,7 +369,10 @@ def enqueue_notifications(conn, subscriber, districts, wbs_categories, now):
     """구독자 조건에 맞는 신규 매물을 pending 으로 추가하고 추가 건수를 반환한다.
 
     대상: 활성 WBS 매물 중
-    - 구독 인증 이후 처음 확인된 매물
+    - 구독 인증 시각 이후(같은 초 포함, first_seen >= confirmed_at) 처음 확인된 매물.
+      first_seen 은 그 매물을 처음 본 수집 실행의 시작 시각이다. 두 값은 모두 초 단위 UTC
+      ISO 문자열(+00:00)이라 문자열 비교가 시간 순서와 같다. 같은 초는 '인증 이후'로 보아
+      알림을 놓치지 않는 쪽을 택한다.
     - 공급처의 첫 정상 수집(기준 수집)에서 확인된 매물은 제외
       (처음 DB를 채울 때 기존 매물이 한꺼번에 신규로 발송되는 것 방지)
     """
