@@ -41,10 +41,15 @@ class CollectionResult:
     명확한 근거가 있을 때만 True 로 설정한다. 특히 매물 0건은 공급처가 "매물 없음"을
     명시적으로 표시한 경우에만 True 로 보고해야 한다. 그렇지 않으면 기존 매물이 모두
     누락으로 집계되어 잘못 마감될 수 있다.
+
+    partial=True 는 "여기 있는 매물은 확인됐지만, 없는 매물에 대해서는 아무것도 알 수 없다"는 뜻이다.
+    (예: 사용자가 직접 저장한 페이지) 이때는 complete 검사를 하지 않고, 저장 시 누락 집계와
+    마감을 하지 않는다. complete 와 partial 을 함께 True 로 할 수는 없다.
     """
 
     listings: list[Listing] = field(default_factory=list)
     complete: bool = False
+    partial: bool = False
 
 
 class Collector(Protocol):
@@ -60,7 +65,9 @@ def validate_result(result, source):
     일부 매물만 버리면 그 매물이 누락으로 집계되어 잘못 마감될 수 있기 때문이다.
     """
     errors = []
-    if not result.complete:
+    if result.complete and result.partial:
+        errors.append("complete 와 partial 을 함께 True 로 할 수 없습니다")
+    elif not result.complete and not result.partial:
         errors.append("수집기가 전체 목록 확인을 보장하지 않았습니다 (complete=False)")
 
     seen = set()

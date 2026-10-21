@@ -7,7 +7,7 @@ README의 Phase 1 MVP를 구현하기 위한 설계 결정을 기록합니다.
 
 | 위치 | 역할 | 의존 |
 | --- | --- | --- |
-| `collectors/` | 공급처별 수집기. `name` 과 `collect() -> CollectionResult` 만 구현. `collectors/__init__.py` 에 등록 | 공급처 |
+| `collectors/` | 공급처별 수집기. `name` 과 `collect() -> CollectionResult` 만 구현. 주기 실행용은 `collectors/__init__.py` 에 등록 (`wbm` 은 파일 경로가 필요해 `jobs/import_wbm.py` 에서 직접 사용) | 공급처 |
 | `storage.py` | SQLite 스키마와 저장·조회 함수 | sqlite3 |
 | `districts.py` | 원본 지역명 → 베를린 12개 Bezirk 정규화 | – |
 | `jobs/collect.py` | 수집기 실행 → 정상 수집 검증 → DB 반영 | collectors, storage |
@@ -175,6 +175,32 @@ README의 Phase 1 MVP를 구현하기 위한 설계 결정을 기록합니다.
 - 필수 필드가 비어 있지 않음, `url` 이 절대 주소, `external_id` 중복 없음
 - `source` 가 수집기 이름과 같음
 - 숫자 필드는 0보다 큼, WBS 등급은 알려진 값만, 등급이 있으면 `is_wbs=True`
+
+## WBM 연동: 직접 저장한 페이지 가져오기 (`collectors/wbm.py`, `jobs/import_wbm.py`)
+
+WBM 공개 API·피드·공식 이메일 알림은 확인되지 않았고, Impressum 이 자동 조회를 금지하므로
+사이트에 접속하는 수집기는 만들지 않습니다. 사용자가 공식 검색 화면을 보고 브라우저로 저장한
+목록 HTML 만 내 PC에서 읽습니다. (이 방식이 이용 조건상 허용되는지는 법적으로 확인되지 않았습니다.)
+
+- **부분 목록:** 저장한 파일은 전체 목록이라는 보장이 없으므로 `CollectionResult(partial=True)` 로 반환합니다.
+  공통 검증은 `complete` 검사만 건너뛰고, 저장할 때 `mark_missing=False` 로 누락 집계·마감을 하지 않습니다.
+  따라서 WBM 매물은 현재 자동으로 마감되지 않습니다. 전체 목록 모드는 구현하지 않았습니다.
+- **수집 기록:** 가져오기도 `collection_runs` 에 `success`/`failed` 로 남습니다 (스키마 변경 없음).
+  첫 정상 가져오기는 기준 수집이 되어 알림을 보내지 않습니다.
+- **WBS 판별 (추측 금지):**
+  - 필요: 특징 목록에 `WBS`, 또는 제목에 등급("WBS 140")이나 부정 표현이 아닌 "WBS"
+  - 불필요: "ohne WBS", "kein WBS", "WBS nicht erforderlich" 같은 명시적 표현
+  - 둘 다 없거나 서로 모순되면 **가져오지 않고 건너뜀** (건수·이유 출력). `is_wbs` 는 NOT NULL 이라 미확인을 저장할 수 없기 때문
+  - 등급은 제목에서만 추출. 없으면 "등급 미표기"
+- **필드:** ID(`data-id`), 제목, 주소, 우편번호(주소의 10000~14999), 원본 지역명(`.area`) → Bezirk 정규화,
+  관리비 포함 임대료, 면적, 방 수, 원본 URL(`https://www.wbm.de` 기준 절대 주소).
+  관리비 제외 임대료는 목록 페이지에 없어 항상 NULL(미확인). 읽지 못한 숫자도 NULL.
+- **오류 구분:**
+  - WBS 불명확·같은 매물 중복: 건너뜀 (정상 종료)
+  - 개별 매물의 필수 값(ID, 제목, URL) 없음: 그 매물만 건너뛰고 오류로 보고 (종료 코드 2)
+  - 목록 페이지로 인식할 수 없거나 모든 매물의 필수 값을 읽지 못함: 구조 변경으로 보고 전체 실패 (종료 코드 3, DB 변경 없음)
+- **검증 상태:** 선택자는 직접 만든 테스트용 HTML(`tests/fixtures/wbm/`) 기준이며 실제 WBM HTML 로는 아직 검증하지 않았습니다.
+  `python -m jobs.import_wbm --dry-run 파일.html` 로 DB 변경 없이 확인합니다. 실제 HTML 은 저장소에 넣지 않습니다.
 
 ## 데이터 이용 방식별 위험과 선택지
 

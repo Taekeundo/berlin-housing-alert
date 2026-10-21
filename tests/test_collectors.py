@@ -121,3 +121,15 @@ def test_synthetic_collector_rejects_unknown_fields(tmp_path):
 def test_unknown_collector_name():
     with pytest.raises(ValueError, match="synthetic"):
         get_collector("nope")
+
+
+def test_partial_result_skips_completeness_check_but_still_validates_listings():
+    assert validate_result(CollectionResult(listings=[listing()], partial=True), "s") == []
+    errors = validate_result(CollectionResult(listings=[listing(url="")], partial=True), "s")
+    assert any("url" in error for error in errors)
+
+
+def test_result_cannot_be_both_complete_and_partial():
+    errors = validate_result(CollectionResult(listings=[], complete=True, partial=True), "s")
+
+    assert any("함께" in error for error in errors)

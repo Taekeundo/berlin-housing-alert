@@ -42,7 +42,13 @@ def run_collection(conn, collector, close_after_missed_runs, now=None, clock=utc
         return None
 
     return storage.apply_successful_run(
-        conn, run_id, collector.name, result.listings, clock(), close_after_missed_runs
+        conn,
+        run_id,
+        collector.name,
+        result.listings,
+        clock(),
+        close_after_missed_runs,
+        mark_missing=not result.partial,
     )
 
 

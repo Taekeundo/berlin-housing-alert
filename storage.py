@@ -147,12 +147,13 @@ def _listing_values(listing):
     }
 
 
-def apply_successful_run(conn, run_id, source, listings, now, close_after_missed_runs):
+def apply_successful_run(conn, run_id, source, listings, now, close_after_missed_runs, mark_missing=True):
     """검증을 통과한 정상 수집 결과를 한 트랜잭션으로 반영한다.
 
     - 처음 보는 매물: 신규로 추가
     - 다시 보인 매물: 정보 갱신, 누락 횟수 초기화, 마감 상태였다면 재활성화
     - 이번에 안 보인 활성 매물: 누락 횟수 +1, 기준 이상이면 마감
+      (mark_missing=False 인 일부 목록 반영에서는 이 단계를 건너뛴다)
     """
     summary = RunSummary(run_id=run_id)
     with conn:
@@ -197,7 +198,7 @@ def apply_successful_run(conn, run_id, source, listings, now, close_after_missed
             seen_ids.add(row["id"])
 
         for row in existing.values():
-            if row["id"] in seen_ids or not row["is_active"]:
+            if not mark_missing or row["id"] in seen_ids or not row["is_active"]:
                 continue
             summary.missed += 1
             conn.execute("UPDATE listings SET missed_runs = missed_runs + 1 WHERE id = ?", (row["id"],))
