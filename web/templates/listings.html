@@ -39,7 +39,8 @@
           <span>등급 미표기</span>
         </label>
       </div>
-      <p class="hint">선택하지 않으면 등급 미표기 매물을 포함한 모든 WBS 매물을 보여줍니다. 등급이 표기되지 않은 매물은 특정 등급으로 분류하지 않고 "등급 미표기"로만 분류합니다.</p>
+      <p class="hint">선택하지 않으면 등급 미표기 매물을 포함한 모든 WBS 매물을 보여줍니다. 등급이 표기되지 않았거나 범위로만 표기된 매물은 특정 등급으로 분류하지 않고 "등급 미표기"로만 분류합니다.
+        WBS 등급은 원본 표기를 정리한 것으로 실제 신청 자격을 보장하지 않습니다. 자격은 원본 매물과 본인의 WBS로 확인하세요.</p>
     </fieldset>
 
     <label class="toggle">
@@ -58,10 +59,16 @@
   <a href="{{ url_for('subscribe', district=selected_districts, wbs=selected_categories) }}">이 조건으로 새 매물 알림 받기 →</a>
 </p>
 
-{% if listings|select("test_listing")|list %}
+{% set test_count = listings|select("test_listing")|list|length %}
+{% if test_count %}
 <p class="notice" role="note">
-  <strong>테스트 데이터</strong> 지금 보이는 매물 중 일부 또는 전체는 개발용 합성 매물입니다.
-  실제 매물이 아니며 원본 페이지가 없습니다.
+  <strong>테스트 데이터</strong>
+  {% if test_count == listings|length %}
+  아래 매물은 모두 개발용 합성 매물입니다. 실제 매물이 아니며 원본 페이지가 없습니다.
+  {% else %}
+  아래 {{ listings|length }}건 중 {{ test_count }}건은 개발용 합성 매물입니다("테스트 매물" 표시, 원본 없음).
+  나머지 {{ listings|length - test_count }}건은 실제 매물입니다.
+  {% endif %}
 </p>
 {% endif %}
 
@@ -81,7 +88,8 @@
       {% else %}
         <span class="badge plain">WBS 불필요</span>
       {% endif %}
-      {% if listing is test_listing %}<span class="badge test">테스트 매물</span>{% endif %}
+      {% if listing is test_listing %}<span class="badge test">테스트 매물</span>
+      {% else %}<span class="badge source" title="출처">{{ listing.source|source_label }}</span>{% endif %}
     </div>
     <h2>{{ listing.title }}</h2>
     <p class="location">
@@ -99,7 +107,8 @@
       {% if listing is test_listing %}
       <span class="source-link disabled" aria-disabled="true" title="합성 테스트 매물이라 원본 페이지가 없습니다">원본 없음 (테스트)</span>
       {% else %}
-      <a class="source-link" href="{{ listing.url }}" target="_blank" rel="noopener noreferrer">원본 보기 ↗</a>
+      <a class="source-link" href="{{ listing.url }}" target="_blank" rel="noopener noreferrer"
+         aria-label="원본 보기: {{ listing.source|source_label }} 매물 페이지 (새 창에서 열림)">원본 보기 ↗</a>
       {% endif %}
     </div>
   </li>

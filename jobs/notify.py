@@ -97,7 +97,8 @@ def render_email(config, subscriber, listings):
     subject = f"[Berlin Housing Alert] 새 WBS 매물 {len(listings)}건"
     blocks = "\n\n".join(_listing_block(i, listing) for i, listing in enumerate(listings, 1))
     body = (
-        "알림 조건에 맞는 새 WBS 매물이 확인되었습니다. 신청은 각 원본 사이트에서 진행해 주세요.\n\n"
+        "알림 조건에 맞는 새 WBS 매물이 확인되었습니다. 신청은 각 원본 사이트에서 진행해 주세요.\n"
+        "WBS 등급은 원본 표기를 정리한 것으로 실제 신청 자격을 보장하지 않습니다.\n\n"
         f"{blocks}\n\n"
         "---\n"
         f"알림 조건\n{subscriptions.describe_preferences(subscriptions.parse_preferences(subscriber))}\n\n"

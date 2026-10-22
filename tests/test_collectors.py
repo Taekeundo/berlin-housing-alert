@@ -27,6 +27,29 @@ def listing(**overrides):
         ("WBS 999", ()),
         ("", ()),
         (None, ()),
+        # 나열형은 그대로
+        ("WBS 160 / 180 / 220", ("160", "180", "220")),
+        ("WBS 100, 140 oder 160", ("100", "140", "160")),
+        # 범위형은 펼치지 않고 등급 미표기
+        ("WBS 100-220", ()),
+        ("WBS 140–180", ()),
+        ("WBS 140—180", ()),
+        ("WBS 100 bis 160", ()),
+        ("WBS 100/140-180", ()),
+        # 지원하지 않는 등급(200 포함)이 섞이면 등급 미표기
+        ("WBS 200", ()),
+        ("WBS 140/200", ()),
+        ("WBS 100-200", ()),
+        # 한쪽 범위
+        ("WBS bis 180", ()),
+        ("WBS ab 140", ()),
+        # 면적·방·연도 숫자를 등급으로 오인하지 않음
+        ("WBS 160 - 120 m²", ("160",)),
+        ("WBS 140 - 100 qm Neubau", ("140",)),
+        ("WBS 140 - 650 € warm", ("140",)),
+        ("WBS 140 - 2 Zimmer", ("140",)),
+        ("WBS 140 - 2026 bezugsfertig", ("140",)),
+        ("WBS 1400", ()),
     ],
 )
 def test_extract_wbs_categories(text, expected):
@@ -133,3 +156,36 @@ def test_result_cannot_be_both_complete_and_partial():
     errors = validate_result(CollectionResult(listings=[], complete=True, partial=True), "s")
 
     assert any("함께" in error for error in errors)
+
+
+
+@pytest.mark.parametrize(
+    "text, fragment",
+    [
+        ("WBS 100-220", "범위 표기"),
+        ("WBS 100 bis 160", "범위 표기"),
+        ("WBS 200", "지원하지 않는 등급 200"),
+        ("WBS bis 180", "한쪽 범위"),
+    ],
+)
+def test_unconfirmed_grades_are_explained(text, fragment):
+    from collectors.wbs import analyze_wbs
+
+    categories, note = analyze_wbs(text)
+
+    assert categories == ()
+    assert fragment in note and "등급 미표기" in note
+
+
+@pytest.mark.parametrize("text", ["WBS 160/180/220", "WBS erforderlich", "Wohnung ohne WBS", ""])
+def test_confirmed_or_absent_grades_have_no_note(text):
+    from collectors.wbs import analyze_wbs
+
+    assert analyze_wbs(text)[1] is None
+
+
+def test_wbs_200_is_not_a_supported_category():
+    """berlin.de 공식 안내의 등급은 100/140/160/180/220 (2026-10-22 확인). 200 은 근거 없음."""
+    from collectors.base import WBS_CATEGORIES
+
+    assert WBS_CATEGORIES == ("100", "140", "160", "180", "220")

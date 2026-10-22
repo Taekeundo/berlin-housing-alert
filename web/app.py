@@ -21,6 +21,7 @@ from mailer import create_mailer
 from web.ratelimit import RateLimiter
 
 BERLIN = ZoneInfo("Europe/Berlin")
+SOURCE_LABELS = {"wbm": "WBM"}
 
 
 def create_app(config=None, mailer=None, clock=time.monotonic):
@@ -62,6 +63,10 @@ def create_app(config=None, mailer=None, clock=time.monotonic):
     @app.template_test("test_listing")
     def test_listing(listing):
         return is_test_listing(listing["source"], listing["url"])
+
+    @app.template_filter("source_label")
+    def source_label(source):
+        return SOURCE_LABELS.get(source, source)
 
     app.add_template_filter(euro)
     app.add_template_filter(decimal)

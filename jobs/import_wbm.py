@@ -39,6 +39,8 @@ def print_report(report):
         print(f"  [건너뜀] {label}: {reason}")
     for label, reason in report.errors:
         print(f"  [오류]   {label}: {reason}")
+    for label, note in report.notes:
+        print(f"  [참고]   {label}: {note}")
 
 
 def print_listings(listings):

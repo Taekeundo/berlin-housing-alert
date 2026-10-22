@@ -303,3 +303,53 @@ def test_cli_runs_notifications_in_console_mode(temp_db, monkeypatch, capsys):
 
     assert import_wbm.main([str(SECOND)]) == import_wbm.EXIT_OK
     assert console.sent == []  # 구독자 없음, 첫 가져오기는 기준
+
+
+
+# --- WBS 범위 표기 --------------------------------------------------------------------
+
+
+def list_page(*items):
+    """테스트용 WBM 목록 HTML (직접 만든 구조, 가상 내용)."""
+    body = "".join(
+        f'''<div class="row openimmo-search-list-item" data-id="{id_}">
+          <div class="area">{area}</div>
+          <h2 class="imageTitle">{title}</h2>
+          <div class="address">Testweg 1, 10115 Berlin</div>
+          <ul class="check-property-list">{"".join(f"<li>{f}</li>" for f in features)}</ul>
+          <a class="immo-button-cta" href="/wohnungen-berlin/angebote/details/{id_.lower()}/">Ansehen</a>
+        </div>'''
+        for id_, title, area, features in items
+    )
+    return f'<div class="tx-openimmo"><div class="m-tabs__content">{body}</div></div>'
+
+
+def test_range_title_is_imported_as_wbs_without_confirmed_grades():
+    report = parse_list_html(list_page(
+        ("R-1", "WBS 100-220 - Neubau 2 Zimmer", "Mitte", ["WBS"]),
+        ("R-2", "WBS 140–180 Wohnung", "Mitte", []),
+        ("R-3", "WBS 200 Wohnung", "Mitte", []),
+        ("L-1", "WBS 160/180/220 - 3 Zimmer", "Mitte", []),
+    ))
+
+    listings = {l.external_id: l for l in report.listings}
+    assert {k: (v.is_wbs, v.wbs_categories) for k, v in listings.items()} == {
+        "R-1": (True, ()),
+        "R-2": (True, ()),
+        "R-3": (True, ()),
+        "L-1": (True, ("160", "180", "220")),
+    }
+    noted = dict(report.notes)
+    assert set(noted) == {"R-1", "R-2", "R-3"}
+    assert "범위 표기" in noted["R-1"] and "지원하지 않는 등급 200" in noted["R-3"]
+
+
+def test_dry_run_prints_grade_notes(tmp_path, capsys):
+    page = tmp_path / "ranges.html"
+    page.write_text(list_page(("R-1", "WBS 100-220 - Neubau", "Mitte", ["WBS"])), encoding="utf-8")
+
+    assert import_wbm.main(["--dry-run", str(page)]) == import_wbm.EXIT_OK
+
+    out = capsys.readouterr().out
+    assert "[참고]" in out and "범위 표기" in out
+    assert "WBS 등급 미표기" in out

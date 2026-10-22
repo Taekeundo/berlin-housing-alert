@@ -142,6 +142,7 @@ h1 { font-size: 1.5rem; margin: 20px 0 4px; }
 .badge { font-size: 0.75rem; font-weight: 600; padding: 2px 8px; border-radius: 6px; }
 .badge.wbs { background: var(--accent-soft); color: var(--accent); }
 .badge.unknown { background: var(--warn-soft); color: var(--warn-text); }
+.badge.source { background: var(--bg); color: var(--text); border: 1px solid var(--border); }
 .badge.test { background: var(--bg); color: var(--warn-text); border: 1px dashed var(--warn-text); }
 .notice {
   background: var(--warn-soft);

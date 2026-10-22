@@ -23,7 +23,7 @@ from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 
 from collectors.base import CollectionError, CollectionResult, Listing
-from collectors.wbs import extract_wbs_categories
+from collectors.wbs import analyze_wbs
 
 SOURCE = "wbm"
 BASE_URL = "https://www.wbm.de/"
@@ -55,6 +55,7 @@ class ParseReport:
     listings: list[Listing] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)  # (매물, 이유) WBS 불명확·중복
     errors: list[tuple[str, str]] = field(default_factory=list)  # (매물, 이유) 필수 값 오류
+    notes: list[tuple[str, str]] = field(default_factory=list)  # (매물, 내용) 가져왔지만 확인할 점
     items_found: int = 0
 
 
@@ -78,7 +79,7 @@ def classify_wbs(title, features):
     """(is_wbs, 등급, 불명확 이유) 를 반환한다. 명확하지 않으면 is_wbs 는 None."""
     texts = [title or "", *features]
     negative = any(_WBS_NEGATIVE.search(text) for text in texts)
-    categories = extract_wbs_categories(title)
+    categories, _ = analyze_wbs(title)
     positive_feature = any(_WBS_WORD.search(f) and not _WBS_NEGATIVE.search(f) for f in features)
     positive_title = bool(categories) or bool(_WBS_WORD.search(_WBS_NEGATIVE.sub("", title or "")))
 
@@ -129,6 +130,10 @@ def parse_list_html(html, base_url=BASE_URL):
         if is_wbs is None:
             report.skipped.append((label, unclear))
             continue
+
+        _, wbs_note = analyze_wbs(title)
+        if is_wbs and wbs_note:
+            report.notes.append((label, wbs_note))
 
         address = _text(item, ADDRESS)
         postal = _POSTAL_CODE.search(address or "")
@@ -181,6 +186,7 @@ class WbmSavedPageCollector:
             combined.items_found += report.items_found
             combined.errors += [(f"{path.name}: {label}", reason) for label, reason in report.errors]
             combined.skipped += [(f"{path.name}: {label}", reason) for label, reason in report.skipped]
+            combined.notes += [(f"{path.name}: {label}", note) for label, note in report.notes]
             for listing in report.listings:
                 if listing.external_id in seen:
                     combined.skipped.append((f"{path.name}: {listing.external_id}", "다른 파일과 같은 매물"))

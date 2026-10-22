@@ -599,3 +599,26 @@ def test_user_confirmed_after_collection_completed_gets_no_alert_for_existing_li
     notify(conn, mailer, 22)
 
     assert mailer.sent == []
+
+
+
+# --- WBS 범위 표기 매물의 알림 매칭 ---------------------------------------------------
+
+
+def test_range_listing_is_not_matched_to_specific_grades(conn, feed, mailer):
+    collect(conn, feed, 0, listing("A"))
+    add_subscriber(conn, "grade@example.org", 10, categories=("140",))
+    add_subscriber(conn, "unknown@example.org", 10, categories=("unknown",))
+    add_subscriber(conn, "all@example.org", 10)
+    from collectors.wbs import extract_wbs_categories
+
+    ranged = listing("R", categories=extract_wbs_categories("WBS 100-220 - Neubau"))
+    collect(conn, feed, 20, listing("A"), ranged)
+
+    notify(conn, mailer, 30)
+
+    recipients = sorted(to for to, _, _ in mailer.sent)
+    assert recipients == ["all@example.org", "unknown@example.org"]
+    body = next(body for to, _, body in mailer.sent if to == "unknown@example.org")
+    assert "등급 미표기" in body
+    assert "실제 신청 자격을 보장하지 않습니다" in body
